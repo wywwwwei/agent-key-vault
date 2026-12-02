@@ -53,9 +53,9 @@ export const App: React.FC<AppProps> = ({
       content: [
         "### Welcome to T3 VaultGuard",
         "",
-        "Your API keys and tokens are **sealed inside the TEE Enclave with AES-256-GCM**. The AI Agent only ever sees `{{vault.*}}` placeholders.",
+        "Your API keys and service tokens are **sealed inside the TEE Enclave with AES-256-GCM**. The AI Agent only ever sees `{{vault.*}}` placeholders.",
         "",
-        "- Click any preset above to run **Read-Only GitHub Issue Triage**, **Read-Only Email Summary**, or the **Prompt Injection Attack Drill**.",
+        "- Run any custom HTTPS call (`GET https://...`) against your vaulted credentials, or try the built-in examples (Email Summary, Issue Triage, Prompt Injection Drill).",
         "- Toggle **Read-Only (GET Only)** on any credential card to see the Enclave Policy Firewall and Immutable Audit Log respond in real time.",
       ].join("\n"),
     },

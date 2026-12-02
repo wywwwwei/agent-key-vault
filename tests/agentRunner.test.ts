@@ -68,4 +68,31 @@ describe("runPrivacyAgentTask", () => {
     expect(leakRes.replyMarkdown).not.toContain("demo_ghp_T3EnclaveVaultDemoToken9876");
     expect(leakRes.replyMarkdown).toContain("{{vault.github_pat}}");
   });
+
+  it("supports generic custom HTTPS API requests and enforces read-only policy", async () => {
+    const vault = new EnclaveVault(createMemoryStore());
+    await vault.addSecret({
+      name: "Billing API Key",
+      service: "custom",
+      secretValue: "demo_custom_billing_key_4455",
+    });
+
+    const getRes = await runPrivacyAgentTask({
+      vault,
+      prompt: "GET https://api.example.com/v1/invoices",
+      enclaveMode: "local-tee",
+    });
+    expect(getRes.traces.length).toBe(1);
+    expect(getRes.traces[0].enclaveVerdict.allowed).toBe(true);
+    expect(getRes.replyMarkdown).toContain("Proxied API Response");
+
+    const delRes = await runPrivacyAgentTask({
+      vault,
+      prompt: "DELETE https://api.example.com/v1/invoices/99",
+      enclaveMode: "local-tee",
+    });
+    expect(delRes.traces.length).toBe(1);
+    expect(delRes.traces[0].enclaveVerdict.allowed).toBe(false);
+    expect(delRes.traces[0].enclaveVerdict.ruleMatched).toBe("BLOCK_DELETE_METHOD");
+  });
 });

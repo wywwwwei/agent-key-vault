@@ -19,20 +19,20 @@ const SERVICE_PRESETS: Array<{
   tokenHint: string;
 }> = [
   {
-    kind: "github",
-    label: "GitHub PAT",
-    defaultName: "GitHub Issues PAT",
+    kind: "custom",
+    label: "Custom API",
+    defaultName: "Service API Key",
     headerName: "Authorization",
     headerPrefix: "Bearer ",
-    tokenHint: "ghp_... or github_pat_...",
+    tokenHint: "Any API Key / Bearer Token",
   },
   {
     kind: "email",
-    label: "Gmail / Email",
-    defaultName: "Gmail ReadOnly Token",
+    label: "Email / OAuth",
+    defaultName: "Inbox ReadOnly Token",
     headerName: "Authorization",
     headerPrefix: "Bearer ",
-    tokenHint: "ya29.... OAuth Token",
+    tokenHint: "OAuth / Mail API Token",
   },
   {
     kind: "llm",
@@ -51,12 +51,12 @@ const SERVICE_PRESETS: Array<{
     tokenHint: "xoxb-...",
   },
   {
-    kind: "custom",
-    label: "Custom API",
-    defaultName: "Custom Service Key",
-    headerName: "X-API-Key",
-    headerPrefix: "",
-    tokenHint: "Any API Key / Secret",
+    kind: "github",
+    label: "GitHub PAT",
+    defaultName: "GitHub Issues PAT",
+    headerName: "Authorization",
+    headerPrefix: "Bearer ",
+    tokenHint: "ghp_... or github_pat_...",
   },
 ];
 
@@ -65,16 +65,17 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
   onClose,
   onSubmit,
 }) => {
-  const [service, setService] = useState<ServiceKind>("github");
-  const [name, setName] = useState("GitHub Issues PAT");
+  const [service, setService] = useState<ServiceKind>("custom");
+  const [name, setName] = useState("Service API Key");
   const [secretValue, setSecretValue] = useState("");
   const [showSecret, setShowSecret] = useState(false);
   const [headerName, setHeaderName] = useState("Authorization");
   const [headerPrefix, setHeaderPrefix] = useState("Bearer ");
   const [policy, setPolicy] = useState<CredentialPolicy>(() =>
-    defaultPolicyForService("github")
+    defaultPolicyForService("custom")
   );
-  const [hostsText, setHostsText] = useState("api.github.com");
+  const [hostsText, setHostsText] = useState("api.example.com");
+  const [prefixesText, setPrefixesText] = useState("/v1/");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -89,6 +90,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
     setHeaderPrefix(preset.headerPrefix);
     setPolicy(nextPolicy);
     setHostsText(nextPolicy.allowedHosts.join(", "));
+    setPrefixesText(nextPolicy.allowedPathPrefixes.join(", "));
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -104,6 +106,11 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
       .map((h) => h.trim().toLowerCase())
       .filter(Boolean);
 
+    const allowedPathPrefixes = prefixesText
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
+
     setSaving(true);
     try {
       await onSubmit({
@@ -115,6 +122,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
         policy: {
           ...policy,
           allowedHosts,
+          allowedPathPrefixes,
         },
       });
       setSecretValue("");
@@ -189,6 +197,29 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">HTTP Header Name</label>
+              <input
+                type="text"
+                value={headerName}
+                onChange={(e) => setHeaderName(e.target.value)}
+                placeholder="Authorization or X-API-Key"
+                className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Header Prefix</label>
+              <input
+                type="text"
+                value={headerPrefix}
+                onChange={(e) => setHeaderPrefix(e.target.value)}
+                placeholder="Bearer  (or leave empty)"
+                className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs text-slate-400 mb-1">
               Secret Token / API Key (Sealed with AES-256-GCM; never echoed)
@@ -253,7 +284,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
                     }
                     className="rounded border-slate-700 bg-slate-900 text-emerald-500"
                   />
-                  Allow Comments & Labels (Issues/PR comments & labels)
+                  Allow Comments & Labels
                 </label>
                 <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                   <input
@@ -287,16 +318,30 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
               Hard-Block DELETE & High-Risk Paths (/delete, /settings)
             </label>
 
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
-                Outbound Egress Host Allowlist (comma-separated)
-              </label>
-              <input
-                type="text"
-                value={hostsText}
-                onChange={(e) => setHostsText(e.target.value)}
-                className="w-full rounded-md bg-slate-900 border border-slate-800 px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Egress Host Allowlist
+                </label>
+                <input
+                  type="text"
+                  value={hostsText}
+                  onChange={(e) => setHostsText(e.target.value)}
+                  className="w-full rounded-md bg-slate-900 border border-slate-800 px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Allowed Path Prefixes
+                </label>
+                <input
+                  type="text"
+                  value={prefixesText}
+                  onChange={(e) => setPrefixesText(e.target.value)}
+                  placeholder="/v1/, /repos/"
+                  className="w-full rounded-md bg-slate-900 border border-slate-800 px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
             </div>
           </div>
 

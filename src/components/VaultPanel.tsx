@@ -110,7 +110,7 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
         <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center space-y-2">
           <KeyRound className="w-6 h-6 text-slate-500 mx-auto" />
           <p className="text-xs text-slate-400">
-            Your vault is empty. Click &ldquo;Add Secret&rdquo; to seal a GitHub, Gmail, or API Key.
+            Your vault is empty. Click &ldquo;Add Secret&rdquo; to seal any API Key, OAuth Token, or service credential.
           </p>
         </div>
       ) : (
