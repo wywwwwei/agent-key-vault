@@ -1,80 +1,53 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AddCredentialModal } from "./components/AddCredentialModal";
-import { AgentWorkbench } from "./components/AgentWorkbench";
 import { AuditLogPanel } from "./components/AuditLogPanel";
-import { T3nConnectModal } from "./components/T3nConnectModal";
+import { McpSetupModal } from "./components/McpSetupModal";
+import { PolicyTestModal } from "./components/PolicyTestModal";
 import { ActiveTab, TopBar } from "./components/TopBar";
+import { VaultBackendModal } from "./components/VaultBackendModal";
 import { VaultPanel } from "./components/VaultPanel";
-import { runPrivacyAgentTask } from "./core/agentRunner";
-import {
-  AddSecretInput,
-  EnclaveVault,
-  RedactedSecretView,
-} from "./core/enclaveVault";
-import { getT3nNodeUrl } from "./core/t3nAdapter";
-import {
-  AgentMessage,
-  AuditEntry,
-  CredentialPolicy,
-  EnclaveMode,
-  T3nConnectionState,
-} from "./core/types";
+import { AddSecretInput, RedactedSecretView } from "./core/enclaveVault";
+import { AuditEntry, CredentialPolicy, HttpMethod } from "./core/types";
+import { VaultBackendRegistry, VaultBackendStatus } from "./core/vaultBackend";
 
 interface AppProps {
   compact?: boolean;
-  activeTabRepo?: string;
+  activeHost?: string;
 }
 
-const vault = new EnclaveVault();
+const backendRegistry = new VaultBackendRegistry();
 
-export const App: React.FC<AppProps> = ({
-  compact = false,
-  activeTabRepo,
-}) => {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("workbench");
+export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
+  const [activeTab, setActiveTab] = useState<ActiveTab>("vault");
   const [secrets, setSecrets] = useState<RedactedSecretView[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
-  const [enclaveMode, setEnclaveMode] = useState<EnclaveMode>("local-tee");
-  const [t3nState, setT3nState] = useState<T3nConnectionState>({
-    connected: false,
-    environment: "testnet",
-    nodeUrl: getT3nNodeUrl("testnet"),
-    attestationVerified: false,
-  });
+  const [backendStatus, setBackendStatus] = useState<VaultBackendStatus>(() =>
+    backendRegistry.getBackend().getStatus()
+  );
   const [addModalOpen, setAddModalOpen] = useState(false);
-  const [t3nModalOpen, setT3nModalOpen] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [messages, setMessages] = useState<AgentMessage[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      timestampMs: Date.now(),
-      modeLabel: "TEE Ready",
-      content: [
-        "### Welcome to T3 VaultGuard",
-        "",
-        "Your API keys and service tokens are **sealed inside the TEE Enclave with AES-256-GCM**. The AI Agent only ever sees `{{vault.*}}` placeholders.",
-        "",
-        "- Run any custom HTTPS call (`GET https://...`) against your vaulted credentials, or try the built-in examples (Email Summary, Issue Triage, Prompt Injection Drill).",
-        "- Toggle **Read-Only (GET Only)** on any credential card to see the Enclave Policy Firewall and Immutable Audit Log respond in real time.",
-      ].join("\n"),
-    },
-  ]);
+  const [backendModalOpen, setBackendModalOpen] = useState(false);
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [testingSecret, setTestingSecret] = useState<RedactedSecretView | null>(null);
 
   const refreshState = useCallback(async () => {
+    const backend = backendRegistry.getBackend();
     const [nextSecrets, nextLogs] = await Promise.all([
-      vault.listSecrets(),
-      vault.ledger.getEntries(),
+      backend.listSecrets(),
+      backend.getAuditEntries(),
     ]);
     setSecrets(nextSecrets);
     setAuditEntries(nextLogs);
+    setBackendStatus(backend.getStatus());
   }, []);
 
   useEffect(() => {
-    (async () => {
-      await vault.ensureDemoVaultSeeded();
-      await refreshState();
-    })();
+    refreshState();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshState();
+      }
+    }, 2500);
+    return () => window.clearInterval(timer);
   }, [refreshState]);
 
   const deniedCount = useMemo(
@@ -83,7 +56,7 @@ export const App: React.FC<AppProps> = ({
   );
 
   const handleAddSecret = async (input: AddSecretInput) => {
-    await vault.addSecret(input, enclaveMode);
+    await backendRegistry.getBackend().addSecret(input);
     await refreshState();
   };
 
@@ -91,44 +64,40 @@ export const App: React.FC<AppProps> = ({
     credentialId: string,
     policy: CredentialPolicy
   ) => {
-    await vault.updatePolicy(credentialId, policy, enclaveMode);
+    await backendRegistry.getBackend().updatePolicy(credentialId, policy);
     await refreshState();
   };
 
   const handleDeleteSecret = async (credentialId: string) => {
-    await vault.deleteSecret(credentialId, enclaveMode);
+    await backendRegistry.getBackend().deleteSecret(credentialId);
     await refreshState();
   };
 
-  const handleRunPrompt = async (prompt: string) => {
-    const userMsg: AgentMessage = {
-      id: `u_${Date.now()}`,
-      role: "user",
-      content: prompt,
-      timestampMs: Date.now(),
-    };
-    setMessages((prev) => [...prev, userMsg]);
-    setRunning(true);
-    try {
-      const res = await runPrivacyAgentTask({
-        vault,
-        prompt,
-        enclaveMode,
-        activeTabRepo,
-      });
-      const assistantMsg: AgentMessage = {
-        id: `a_${Date.now()}`,
-        role: "assistant",
-        content: res.replyMarkdown,
-        traces: res.traces,
-        modeLabel: res.modeLabel,
-        timestampMs: Date.now(),
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
-      await refreshState();
-    } finally {
-      setRunning(false);
-    }
+  const handleExecuteRuleTest = async (params: {
+    credentialId: string;
+    method: HttpMethod;
+    url: string;
+    dryRun: boolean;
+  }) => {
+    const res = await backendRegistry.getBackend().executeProxy({
+      credentialId: params.credentialId,
+      actor: "ui:policy-tester",
+      stepTitle: `Rule Test: ${params.method} ${params.url}`,
+      method: params.method,
+      url: params.url,
+      dryRun: params.dryRun,
+      sandboxResponder: async (req) => ({
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          proxiedMethod: req.method,
+          proxiedUrl: req.url,
+          note: "Simulated upstream 200 OK (real token stayed inside Vault boundary).",
+        }),
+      }),
+    });
+    await refreshState();
+    return res;
   };
 
   return (
@@ -136,66 +105,52 @@ export const App: React.FC<AppProps> = ({
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        enclaveMode={enclaveMode}
-        t3nState={t3nState}
+        backendStatus={backendStatus}
         secretCount={secrets.length}
         auditCount={auditEntries.length}
         deniedCount={deniedCount}
         compact={compact}
-        activeTabRepo={activeTabRepo}
-        onOpenT3nModal={() => setT3nModalOpen(true)}
+        activeHost={activeHost}
+        onOpenBackendModal={() => setBackendModalOpen(true)}
+        onOpenMcpModal={() => setMcpModalOpen(true)}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-5 py-4">
-        {activeTab === "workbench" && !compact && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            <div className="lg:col-span-5 space-y-4">
+        {!compact ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-5">
               <VaultPanel
                 secrets={secrets}
                 onAddClick={() => setAddModalOpen(true)}
                 onUpdatePolicy={handleUpdatePolicy}
                 onDeleteSecret={handleDeleteSecret}
+                onTestSecret={(s) => setTestingSecret(s)}
               />
             </div>
             <div className="lg:col-span-7">
-              <AgentWorkbench
-                messages={messages}
-                running={running}
-                activeTabRepo={activeTabRepo}
-                onRunPrompt={handleRunPrompt}
+              <AuditLogPanel
+                entries={auditEntries}
+                onRefresh={refreshState}
+                onVerifyChain={() => backendRegistry.getBackend().verifyAuditChain()}
+                onSimulateTamper={() => backendRegistry.getBackend().simulateTamperCheck()}
               />
             </div>
           </div>
-        )}
-
-        {activeTab === "workbench" && compact && (
-          <AgentWorkbench
-            messages={messages}
-            running={running}
-            activeTabRepo={activeTabRepo}
-            onRunPrompt={handleRunPrompt}
+        ) : activeTab === "vault" ? (
+          <VaultPanel
+            secrets={secrets}
+            onAddClick={() => setAddModalOpen(true)}
+            onUpdatePolicy={handleUpdatePolicy}
+            onDeleteSecret={handleDeleteSecret}
+            onTestSecret={(s) => setTestingSecret(s)}
           />
-        )}
-
-        {activeTab === "vault" && (
-          <div className="max-w-3xl mx-auto">
-            <VaultPanel
-              secrets={secrets}
-              onAddClick={() => setAddModalOpen(true)}
-              onUpdatePolicy={handleUpdatePolicy}
-              onDeleteSecret={handleDeleteSecret}
-            />
-          </div>
-        )}
-
-        {activeTab === "audit" && (
-          <div className="max-w-5xl mx-auto">
-            <AuditLogPanel
-              entries={auditEntries}
-              onVerifyChain={() => vault.ledger.verifyChain()}
-              onSimulateTamper={() => vault.ledger.simulateTamperDetection()}
-            />
-          </div>
+        ) : (
+          <AuditLogPanel
+            entries={auditEntries}
+            onRefresh={refreshState}
+            onVerifyChain={() => backendRegistry.getBackend().verifyAuditChain()}
+            onSimulateTamper={() => backendRegistry.getBackend().simulateTamperCheck()}
+          />
         )}
       </main>
 
@@ -205,14 +160,36 @@ export const App: React.FC<AppProps> = ({
         onSubmit={handleAddSecret}
       />
 
-      <T3nConnectModal
-        open={t3nModalOpen}
-        onClose={() => setT3nModalOpen(false)}
-        enclaveMode={enclaveMode}
-        t3nState={t3nState}
-        onUpdateState={(mode, state) => {
-          setEnclaveMode(mode);
-          setT3nState(state);
+      <PolicyTestModal
+        secret={testingSecret}
+        onClose={() => setTestingSecret(null)}
+        onExecuteTest={handleExecuteRuleTest}
+      />
+
+      <McpSetupModal
+        open={mcpModalOpen}
+        onClose={() => setMcpModalOpen(false)}
+      />
+
+      <VaultBackendModal
+        open={backendModalOpen}
+        onClose={() => setBackendModalOpen(false)}
+        status={backendStatus}
+        onSwitchLocal={() => {
+          backendRegistry.switchToLocal();
+          refreshState();
+        }}
+        onProbeT3n={async (env, customUrl) => {
+          await backendRegistry.probeT3n(env, customUrl);
+          await refreshState();
+        }}
+        onConnectEth={async (params) => {
+          await backendRegistry.connectT3nWithPrivateKey(params);
+          await refreshState();
+        }}
+        onConnectApiKey={async (params) => {
+          await backendRegistry.connectT3nWithApiKey(params);
+          await refreshState();
         }}
       />
     </div>

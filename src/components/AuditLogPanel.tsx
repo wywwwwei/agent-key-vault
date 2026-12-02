@@ -5,6 +5,7 @@ import {
   Download,
   FileCheck2,
   FlaskConical,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
@@ -12,6 +13,7 @@ import { AuditEntry, LedgerVerificationResult } from "../core/types";
 
 interface AuditLogPanelProps {
   entries: AuditEntry[];
+  onRefresh: () => Promise<void>;
   onVerifyChain: () => Promise<LedgerVerificationResult>;
   onSimulateTamper: () => Promise<{
     tamperedSeq: number;
@@ -21,6 +23,7 @@ interface AuditLogPanelProps {
 
 export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
   entries,
+  onRefresh,
   onVerifyChain,
   onSimulateTamper,
 }) => {
@@ -30,11 +33,21 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
     tamperedSeq: number;
     verification: LedgerVerificationResult;
   } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const filtered = entries
     .filter((e) => (filter === "ALL" ? true : e.verdict === filter))
     .slice()
     .reverse();
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleVerify = async () => {
     setTamperReport(null);
@@ -51,7 +64,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
   const handleExportProof = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      protocol: "T3-VaultGuard-HashChained-ECDSA-P256",
+      protocol: "T3-Enclave-Vault-HashChained-ECDSA-P256",
       entryCount: entries.length,
       headHash: entries.length > 0 ? entries[entries.length - 1].entryHash : null,
       entries,
@@ -62,7 +75,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `t3-vaultguard-audit-proof-${Date.now()}.json`;
+    a.download = `t3-enclave-vault-audit-proof-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -73,22 +86,31 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
         <div>
           <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
             <FileCheck2 className="w-4 h-4 text-emerald-400" />
-            Tamper-Evident Audit Log (SHA-256 Hash Chain + ECDSA P-256)
+            Access &amp; Denial Audit Log
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Every entry links via <code className="text-slate-300">prevHash → entryHash</code>{" "}
-            and is signed by the Enclave keypair so any post-hoc alteration is cryptographically detected.
+            Live SHA-256 hash-chained &amp; ECDSA-signed ledger of every Agent request and policy decision.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            onClick={handleRefresh}
+            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500"
+            title="Sync latest entries from Vault storage / MCP"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+
+          <button
+            type="button"
             onClick={handleVerify}
             className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            Verify Ledger Integrity
+            Verify Chain
           </button>
 
           <button
@@ -97,7 +119,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
           >
             <FlaskConical className="w-3.5 h-3.5" />
-            Simulate Tamper Check
+            Tamper Test
           </button>
 
           <button
@@ -107,7 +129,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            Export Proof JSON
+            Export JSON
           </button>
         </div>
       </div>
@@ -168,11 +190,11 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             },
             {
               key: "DENIED",
-              label: `Blocked (${entries.filter((e) => e.verdict === "DENIED").length})`,
+              label: `Denied (${entries.filter((e) => e.verdict === "DENIED").length})`,
             },
             {
               key: "VAULT_MUTATION",
-              label: `Vault Events (${entries.filter((e) => e.verdict === "VAULT_MUTATION").length})`,
+              label: `Vault Changes (${entries.filter((e) => e.verdict === "VAULT_MUTATION").length})`,
             },
           ] as const
         ).map((tab) => (
@@ -194,10 +216,10 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
       {/* Ledger entries */}
       {filtered.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-500">
-          No matching audit records found.
+          No audit records yet. Add a credential, click &ldquo;Test Rule&rdquo;, or invoke via MCP.
         </div>
       ) : (
-        <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+        <div className="space-y-2 max-h-[68vh] overflow-y-auto pr-1">
           {filtered.map((entry) => (
             <div
               key={entry.seq}

@@ -14,6 +14,28 @@ function hasChromeStorage(): boolean {
   );
 }
 
+let bridgeProbePromise: Promise<boolean> | null = null;
+
+async function isLocalFileBridgeAvailable(): Promise<boolean> {
+  if (hasChromeStorage() || typeof window === "undefined") {
+    return false;
+  }
+  if (!window.location.origin.startsWith("http")) {
+    return false;
+  }
+  if (!bridgeProbePromise) {
+    bridgeProbePromise = (async () => {
+      try {
+        const res = await fetch("/__vault_store", { method: "GET" });
+        return res.ok && res.headers.get("X-T3-Vault-Bridge") === "1";
+      } catch {
+        return false;
+      }
+    })();
+  }
+  return bridgeProbePromise;
+}
+
 export const unifiedStorage: KeyValueStore = {
   async getItem(key: string): Promise<string | null> {
     if (hasChromeStorage()) {
@@ -23,6 +45,17 @@ export const unifiedStorage: KeyValueStore = {
           resolve(typeof val === "string" ? val : null);
         });
       });
+    }
+    if (await isLocalFileBridgeAvailable()) {
+      try {
+        const res = await fetch(`/__vault_store?key=${encodeURIComponent(key)}`);
+        if (res.ok) {
+          const json = (await res.json()) as { value: string | null };
+          return json.value ?? null;
+        }
+      } catch {
+        // Fall back to localStorage
+      }
     }
     if (typeof globalThis.localStorage !== "undefined") {
       return globalThis.localStorage.getItem(key);
@@ -36,6 +69,18 @@ export const unifiedStorage: KeyValueStore = {
         chrome.storage.local.set({ [key]: value }, () => resolve());
       });
     }
+    if (await isLocalFileBridgeAvailable()) {
+      try {
+        const res = await fetch("/__vault_store", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key, value }),
+        });
+        if (res.ok) return;
+      } catch {
+        // Fall back to localStorage
+      }
+    }
     if (typeof globalThis.localStorage !== "undefined") {
       globalThis.localStorage.setItem(key, value);
       return;
@@ -48,6 +93,16 @@ export const unifiedStorage: KeyValueStore = {
       return new Promise((resolve) => {
         chrome.storage.local.remove([key], () => resolve());
       });
+    }
+    if (await isLocalFileBridgeAvailable()) {
+      try {
+        const res = await fetch(`/__vault_store?key=${encodeURIComponent(key)}`, {
+          method: "DELETE",
+        });
+        if (res.ok) return;
+      } catch {
+        // Fall back to localStorage
+      }
     }
     if (typeof globalThis.localStorage !== "undefined") {
       globalThis.localStorage.removeItem(key);

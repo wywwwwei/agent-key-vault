@@ -1,5 +1,6 @@
 node_modules
 dist
 dist-extension
+dist-mcp
 .DS_Store
 *.log

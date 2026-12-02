@@ -61,7 +61,9 @@ export interface EnclaveHttpRequest {
   enclaveMode?: EnclaveMode;
   /** Optional custom fetch (for testing or mocked/sandbox upstream) */
   fetchImpl?: typeof fetch;
-  /** Optional sandbox responder when user tests without real external token */
+  /** If true, uses sandboxResponder instead of sending a real network request */
+  dryRun?: boolean;
+  /** Optional sandbox responder when dryRun=true or using a demo_ credential */
   sandboxResponder?: (req: {
     method: HttpMethod;
     url: string;
@@ -403,7 +405,7 @@ export class EnclaveVault {
     let simulatedUpstream = false;
 
     try {
-      if (req.sandboxResponder && plaintextSecret.startsWith("demo_")) {
+      if (req.sandboxResponder && (req.dryRun || plaintextSecret.startsWith("demo_"))) {
         simulatedUpstream = true;
         const sim = await req.sandboxResponder({
           method: req.method,

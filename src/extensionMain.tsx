@@ -3,14 +3,12 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
 
-function extractGitHubRepoFromUrl(url?: string): string | undefined {
+function extractActiveHost(url?: string): string | undefined {
   if (!url) return undefined;
   try {
     const parsed = new URL(url);
-    if (parsed.hostname !== "github.com") return undefined;
-    const parts = parsed.pathname.split("/").filter(Boolean);
-    if (parts.length >= 2) {
-      return `${parts[0]}/${parts[1]}`;
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.hostname;
     }
   } catch {
     return undefined;
@@ -19,18 +17,18 @@ function extractGitHubRepoFromUrl(url?: string): string | undefined {
 }
 
 const ExtensionRoot: React.FC = () => {
-  const [activeTabRepo, setActiveTabRepo] = useState<string | undefined>(undefined);
+  const [activeHost, setActiveHost] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     if (typeof chrome !== "undefined" && chrome.tabs?.query) {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        const repo = extractGitHubRepoFromUrl(tabs[0]?.url);
-        if (repo) setActiveTabRepo(repo);
+        const host = extractActiveHost(tabs[0]?.url);
+        if (host) setActiveHost(host);
       });
     }
   }, []);
 
-  return <App compact={true} activeTabRepo={activeTabRepo} />;
+  return <App compact={true} activeHost={activeHost} />;
 };
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

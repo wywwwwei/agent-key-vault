@@ -1,76 +1,113 @@
-# T3 Enclave Vault (`T3 VaultGuard`)
+# T3 Enclave Vault
 
 English | [简体中文](./README.zh-CN.md)
 
-**A general-purpose, privacy-safe AI Credential & API Vault Assistant (Web Workbench + Chrome MV3 Extension)** powered by **Terminal 3 (T3) TEE Enclaves** and least-privilege execution guardrails.
+**A zero-plaintext AI Credential & API Firewall** with an abstract **Vault Backend** (`Local Vault` by default, or `T3 Cloud Enclave` via Terminal 3 hardware TEE), a **Local MCP Server** for external AI Agents (Cursor, Claude Desktop, Antigravity, OpenClaw), a **Web Control Plane**, and an optional **Chrome MV3 Extension**.
 
 ---
 
 ## Why T3 Enclave Vault?
 
-### The Pain Point
-Developers and teams want AI Agents to interact with external APIs and SaaS workflows (such as triaging issues, summarizing emails, querying internal services, or automating ops)—but passing raw API keys, OAuth tokens, or PATs in plaintext to ordinary AI platforms introduces severe risks:
-- **Prompt Injection & Key Exfiltration**: Untrusted inputs (emails, tickets, web pages) can trick an Agent into printing or POSTing raw credentials to an attacker-controlled endpoint.
-- **Over-Privileged Blast Radius**: Plaintext tokens often grant broad read/write/delete access without per-request policy enforcement.
-- **No Verifiable Audit Trail**: Ordinary logs can be altered without cryptographic proof of what the Agent actually attempted or executed.
+AI Agents need to call third-party APIs and internal services—but passing raw API keys, OAuth tokens, or PATs into an Agent's prompt or environment exposes them to prompt injection, destructive `DELETE` calls, and secret exfiltration.
 
-### Our Solution
-T3 Enclave Vault separates **AI Planning (Untrusted)** from **Credential Injection & HTTP Execution (TEE Enclave)**:
-1. **Zero-Plaintext Agent Context**: Any API key, OAuth token, or secret is sealed with **AES-256-GCM** (local Confidential TEE Simulator or **Terminal 3 Network `@terminal3/t3n-sdk` TEE Enclave**). The AI Planner only sees opaque placeholders (e.g. `{{vault.api_key}}`) and last-4 masks (`••••9876`).
-2. **T3 `http-with-placeholders` Proxy Boundary**: The Agent submits request templates containing `{{vault.*}}`. Only after passing policy checks inside the Enclave is the real secret injected into the outbound HTTPS request, and upstream responses are scrubbed via `@terminal3/t3n-sdk`'s `redactSecretsFromJson` and `maskKeyMaterial` before returning to the Agent.
-3. **Granular Least-Privilege Checkboxes**: Every credential supports toggleable guardrails—**Read-Only (GET Only)**, **Hard-Block DELETE**, **Allow Comments / Labels**, **Allow POST/PUT Writes**, and **Outbound Egress Host Allowlist**.
-4. **Tamper-Evident Cryptographic Audit Log**: Every vault mutation, allowed request, and blocked violation is chained via **SHA-256** (`prevHash → entryHash`) and signed with the Enclave's **ECDSA P-256** keypair, with one-click integrity verification, non-destructive tamper simulation, and exportable JSON audit proofs.
+**T3 Enclave Vault** keeps credentials completely out of the AI Agent's reach:
+1. **Control Plane UI (Credentials + Audit Log)**: Add keys, configure allowed domains (`Egress Allowlist`), toggle `Read-Only (GET Only)` / `Hard-Block DELETE`, test rules in 1 click, and watch every `ALLOWED` / `DENIED` request in real time.
+2. **Pluggable `VaultBackend` Abstraction**:
+   - **`Local Vault` (Default)**: Zero external dependencies. Seals secrets locally with **AES-256-GCM** and signs audit logs with **ECDSA P-256**, stored in `~/.t3-enclave-vault/vault.json` (shared seamlessly between the Web Control Plane and Local MCP Server), `localStorage`, or `chrome.storage.local`.
+   - **`T3 Cloud Enclave` (External Provider)**: Powered by **`@terminal3/t3n-sdk`**, switches to a Terminal 3 hardware TEE cluster (`testnet` / `sandbox` / `production`) with DKG attestation probing (`fetchDkgAttestation`), ML-KEM + SIWE or Agent Key auth, and `SessionOrgDataClient` (`secretWrite`, `setAgentEgress`).
+3. **Local MCP Server**: Exposes `vault_list_capabilities`, `vault_http_request`, and `vault_audit_recent` over stdio JSON-RPC so any MCP-compatible Agent can call allowlisted APIs without ever seeing a plaintext secret.
+4. **Tamper-Evident Audit Ledger**: Every vault change, allowed call, and blocked violation is chained via **SHA-256** (`prevHash → entryHash`) and signed with **ECDSA P-256**, with one-click chain verification, non-destructive tamper simulation, and exportable JSON proofs.
 
 ---
 
-## Architecture & Execution Flow
+## Architecture & Flow
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    actor User as User (Checks Read-Only + Egress Allowlist)
-    participant AI as AI Agent / Planner<br/>(Untrusted: Zero-Plaintext)
-    participant Policy as T3 TEE Policy Firewall<br/>(policyEngine)
-    participant Vault as T3 TEE Encrypted Vault<br/>(AES-256-GCM / T3N KV)
-    participant Upstream as Any Target API<br/>(e.g. SaaS, Internal REST, GitHub)
-    participant Audit as Tamper-Evident Ledger<br/>(SHA-256 Chain + ECDSA P-256)
+flowchart LR
+    U["User<br/>(Web UI / Chrome Ext)"] -->|"Add Key + Set Allowed Hosts & Read-Only"| UI["Vault Control Plane<br/>(Credentials + Audit Log)"]
+    UI <-->|"Shared ~/.t3-enclave-vault/vault.json<br/>(via Local Bridge)"| VB["VaultBackend Abstraction"]
 
-    User->>Vault: Seal API Key / Token & check least-privilege rules
-    Vault-->>AI: Expose capability manifest only: "{{vault.service_key}}" (last4)
+    A["External AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(holds {{vault.*}} placeholder only)"| MCP["Local MCP Server<br/>(dist-mcp/server.mjs)"]
+    MCP --> VB
 
-    rect rgb(16, 42, 34)
-        Note over AI,Audit: Scenario A: Authorized Read-Only Request (GET)
-        AI->>Policy: GET https://api.example.com/v1/items<br/>Header: "Authorization: Bearer {{vault.service_key}}"
-        Policy->>Policy: Verify HTTPS, Egress Allowlist, Read-Only GET, Path Prefix
-        Policy->>Vault: Approved -> Unseal secret strictly inside Enclave memory
-        Vault->>Upstream: Substitute {{vault.service_key}} -> Send HTTPS request
-        Upstream-->>Vault: 200 OK (Response JSON)
-        Vault->>Vault: Scrub any echoed secrets via scrubResponseForAgent
-        Vault->>Audit: Append ALLOWED entry (prevHash -> entryHash + ECDSA sig)
-        Vault-->>AI: Return sanitized JSON (AI never touches raw secret)
-    end
+    VB -->|"Default: Zero External Deps"| LV["Local Vault<br/>(AES-256-GCM + ECDSA P-256)"]
+    VB -->|"Optional External Provider"| T3["T3 Cloud Enclave<br/>(@terminal3/t3n-sdk Hardware TEE)"]
 
-    rect rgb(55, 22, 28)
-        Note over AI,Audit: Scenario B: Prompt Injection / Unauthorized Action (DELETE or Exfil)
-        AI->>Policy: DELETE .../v1/items/102 OR POST https://evil.dev/steal
-        Policy->>Policy: Blocked by BLOCK_DELETE_METHOD / EGRESS_ALLOWLIST
-        Note right of Policy: Secret is never unsealed!
-        Policy->>Audit: Append DENIED 403 entry + reason + ECDSA sig
-        Policy-->>AI: Return 403 DENIED
-    end
+    LV --> FW{"Policy Firewall<br/>(Read-Only / No-Delete / Egress Allowlist)"}
+    T3 --> FW
+
+    FW -- "Denied" --> LOG["Signed Audit Ledger (403 DENIED)"]
+    FW -- "Allowed" --> API["Target HTTPS API"] -->|"Scrubbed Response"| A
+    FW -- "Allowed" --> LOG
 ```
 
 ---
 
-## Key Features
+## Usage Guide
 
-- **Universal API & Service Support**: Works with any HTTPS REST API via customizable headers (`Authorization`, `X-API-Key`, etc.), egress host allowlists, and path-prefix rules—with quick presets for Custom APIs, Email, Slack, LLM Keys, and GitHub.
-- **Dual Enclave Mode**:
-  - **Local Confidential TEE Simulator**: Works out-of-the-box in any browser or Chrome Extension using WebCrypto AES-256-GCM + ECDSA P-256.
-  - **Terminal 3 Network (`@terminal3/t3n-sdk` v5.45.0) Live Integration**: Probe `testnet` / `sandbox` / `production` DKG attestation (`fetchDkgAttestation`, `resolveTrustAnchor`), authenticate via local WASM `T3nClient` (ML-KEM + SIWE) or `discoverWhoami`, and sync secrets/egress policies via `SessionOrgDataClient` (`secretWrite`, `setAgentEgress`).
-- **T3N Wasmtime Contract Reference**: Includes Rust + WIT contract source ([contracts/vault-proxy](./contracts/vault-proxy)) using T3's `kv-store`, `http-with-placeholders`, and `signing` Host APIs.
-- **Minimalist Agent Workbench**: Supports direct proxied `GET`/`POST`/`PATCH`/`DELETE` API execution against allowlisted services, plus built-in presets (for example: Email Summary, GitHub Issue Triage, Prompt Injection Attack Drill, and Zero-Plaintext Isolation Test) with expandable two-layer execution traces.
-- **Chrome Manifest V3 Extension**: Side Panel & Popup build (`dist-extension/`) for running the vault workbench alongside any web app (with optional context detection on supported pages).
+### Prerequisites
+- Node.js `>= 20` and `npm`
+
+### 1. Local Web Control Plane (Recommended with Local MCP)
+```bash
+npm install
+npm run dev
+```
+- Opens the clean 2-pane Control Plane (**Credentials & Domain Policies** + **Access & Denial Audit Log**).
+- When started via `npm run dev` (or `npm run preview`), a built-in Vite local bridge (`/__vault_store`) automatically persists secrets and audit logs to `~/.t3-enclave-vault/vault.json`—the exact same store used by the Local MCP Server—and refreshes the Audit Log live every 2.5s.
+- Click **Add Secret** to store any API key or token, customize **Allowed Hosts** and **Allowed Path Prefixes**, and use **Test Rule** on any credential card to simulate `GET` / `DELETE` / exfiltration requests.
+
+### 2. Local MCP Server (For Cursor, Claude Desktop, Antigravity, etc.)
+Build the standalone MCP server bundle:
+```bash
+npm run build:mcp
+```
+This outputs `dist-mcp/server.mjs`. Add it to your MCP client configuration (e.g. Cursor `~/.cursor/mcp.json` or Claude Desktop `claude_desktop_config.json`):
+```json
+{
+  "mcpServers": {
+    "t3-enclave-vault": {
+      "command": "node",
+      "args": ["/absolute/path/to/t3-enclave-vault/dist-mcp/server.mjs"],
+      "env": {
+        "T3_VAULT_PATH": "~/.t3-enclave-vault/vault.json"
+      }
+    }
+  }
+}
+```
+> **Optional — Run MCP against T3 Cloud Enclave**: Pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env` to automatically authenticate the MCP Server with Terminal 3 on startup.
+
+#### MCP Tools Provided
+- `vault_list_capabilities`: Returns credential IDs, `{{vault.*}}` placeholders, allowed hosts, path prefixes, and policy summaries (zero plaintext).
+- `vault_http_request`: Executes an outbound HTTPS request after enforcing Read-Only / No-Delete and Egress Allowlist checks, scrubs echoed secrets, and records a signed audit entry.
+- `vault_audit_recent`: Returns recent audit log entries plus SHA-256 / ECDSA ledger verification status.
+
+### 3. Switching Vault Backend (`Local Vault` ↔ `T3 Cloud Enclave`)
+Click the **Local Vault** button in the top-right header to open **Vault Backend Provider**:
+- **Local Vault (Default)**: Keeps everything encrypted locally with zero external network dependencies.
+- **T3 Cloud Enclave**: Enter a Terminal 3 environment (`testnet` / `sandbox` / `production`) to probe DKG hardware attestation (`fetchDkgAttestation`), authenticate via ETH Key (ML-KEM + SIWE) or Agent API Key (`discoverWhoami`), and sync secrets/egress rules to T3N.
+
+### 4. Chrome MV3 Extension (Optional, for Browser Workflows)
+```bash
+npm run build:ext
+```
+1. Open Chrome and go to `chrome://extensions`.
+2. Enable **Developer mode**.
+3. Click **Load unpacked** and select `dist-extension/`.
+4. Open the **T3 Enclave Vault** Popup or Side Panel (`https://*/*` requests are gated per-credential by your Egress Allowlist).
+
+---
+
+## Testing & Building
+
+```bash
+# Run all unit & integration tests (Policy Engine, Audit Ledger, Enclave Vault, Backend Registry, MCP Handler)
+npm test
+
+# Build Web Control Plane (dist/), Chrome Extension (dist-extension/), and MCP Server (dist-mcp/)
+npm run build:all
+```
 
 ---
 
@@ -78,62 +115,20 @@ sequenceDiagram
 
 ```text
 ├── contracts/vault-proxy/          # Reference T3N Wasmtime TEE contract (Rust + WIT)
-│   ├── wit/vault-proxy.wit         # Host APIs: kv-store, http-with-placeholders, signing
-│   └── src/lib.rs                  # Policy-gated proxy & chained audit head contract
-├── public/
-│   ├── manifest.json               # Chrome Extension Manifest V3 configuration
-│   └── icons/                      # Extension icons (16, 48, 128)
+├── public/manifest.json            # Chrome Extension Manifest V3 (general HTTPS gated by Egress Allowlist)
 ├── src/
 │   ├── core/
 │   │   ├── crypto.ts               # AES-256-GCM sealing, canonical SHA-256, ECDSA P-256
-│   │   ├── storage.ts              # Unified chrome.storage.local / localStorage adapter
-│   │   ├── policyEngine.ts         # Least-privilege firewall & egress allowlist
-│   │   ├── auditLedger.ts          # Hash-chained & signed audit ledger + tamper check
+│   │   ├── storage.ts              # Unified storage (Chrome storage / Local file bridge / localStorage)
+│   │   ├── fileStore.ts            # Node file store (~/.t3-enclave-vault/vault.json)
+│   │   ├── policyEngine.ts         # Read-Only, Hard-Block DELETE, Egress Allowlist, path prefix, rate limit
+│   │   ├── auditLedger.ts          # Hash-chained & signed audit ledger + tamper simulation
 │   │   ├── t3nAdapter.ts           # @terminal3/t3n-sdk client & response scrubbing
-│   │   ├── enclaveVault.ts         # TEE Vault & http-with-placeholders proxy executor
-│   │   └── agentRunner.ts          # AI Agent task planner, generic HTTP router & drills
-│   ├── components/                 # React UI (TopBar, VaultPanel, AgentWorkbench, AuditLogPanel, Modals)
-│   ├── main.tsx                    # Web Workbench entry
-│   └── extensionMain.tsx           # Chrome Extension SidePanel / Popup entry
-└── tests/                          # Vitest unit & integration test suite
+│   │   ├── enclaveVault.ts         # Core EnclaveVault & http-with-placeholders proxy
+│   │   └── vaultBackend.ts         # VaultBackend abstraction (LocalVaultBackend & T3CloudEnclaveBackend)
+│   ├── mcp/
+│   │   ├── handler.ts              # MCP JSON-RPC 2.0 tool router
+│   │   └── server.ts               # Stdio MCP Server entrypoint
+│   └── components/                 # TopBar, VaultPanel, AuditLogPanel, Modals (Add, Test Rule, MCP, Backend)
+└── tests/                          # Vitest test suite
 ```
-
----
-
-## Quick Start
-
-### Prerequisites
-- Node.js `>= 20` and `npm`
-
-### Install & Run Tests
-```bash
-npm install
-npm test
-```
-
-### Start Web Workbench
-```bash
-npm run dev
-```
-
-### Build Web & Chrome Extension Artifacts
-```bash
-npm run build:all
-# Outputs:
-# - dist/            (Web Workbench)
-# - dist-extension/  (Chrome Manifest V3 Extension)
-```
-
-### Load the Chrome Extension (MV3)
-1. Run `npm run build:ext` to build `dist-extension/`.
-2. Open Chrome and navigate to `chrome://extensions`.
-3. Enable **Developer mode** in the top-right corner.
-4. Click **Load unpacked** and select the `dist-extension` directory.
-5. Launch the **T3 VaultGuard** Side Panel or Popup in Chrome.
-
----
-
-## Tech Stack
-- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS, Lucide Icons
-- **Confidential Compute**: `@terminal3/t3n-sdk`, `@terminal3/t3n-client`, WebCrypto (`AES-GCM`, `ECDSA P-256`, `SHA-256`), Rust + WIT (`wit-bindgen`)
-- **Testing**: Vitest

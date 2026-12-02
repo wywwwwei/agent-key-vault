@@ -2,9 +2,11 @@ import React, { useState } from "react";
 import {
   Check,
   Copy,
+  FlaskConical,
   Globe,
   KeyRound,
   Lock,
+  Pencil,
   Plus,
   ShieldAlert,
   ShieldCheck,
@@ -18,12 +20,13 @@ interface VaultPanelProps {
   onAddClick: () => void;
   onUpdatePolicy: (credentialId: string, policy: CredentialPolicy) => Promise<void>;
   onDeleteSecret: (credentialId: string) => Promise<void>;
+  onTestSecret: (secret: RedactedSecretView) => void;
 }
 
 const SERVICE_BADGE: Record<ServiceKind, { label: string; color: string }> = {
-  github: {
-    label: "GitHub",
-    color: "bg-slate-800 text-slate-200 border-slate-700",
+  custom: {
+    label: "API",
+    color: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
   },
   email: {
     label: "Email",
@@ -37,9 +40,9 @@ const SERVICE_BADGE: Record<ServiceKind, { label: string; color: string }> = {
     label: "Slack",
     color: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   },
-  custom: {
-    label: "API",
-    color: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+  github: {
+    label: "GitHub",
+    color: "bg-slate-800 text-slate-200 border-slate-700",
   },
 };
 
@@ -48,9 +51,13 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
   onAddClick,
   onUpdatePolicy,
   onDeleteSecret,
+  onTestSecret,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [editingHostsId, setEditingHostsId] = useState<string | null>(null);
+  const [hostsDraft, setHostsDraft] = useState("");
+  const [prefixesDraft, setPrefixesDraft] = useState("");
 
   const handleCopyPlaceholder = async (id: string, placeholder: string) => {
     try {
@@ -58,7 +65,7 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 1500);
     } catch {
-      // Clipboard access may be restricted in some environments
+      // Clipboard access may be restricted
     }
   };
 
@@ -83,16 +90,44 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
     }
   };
 
+  const startEditDomains = (secret: RedactedSecretView) => {
+    setEditingHostsId(secret.id);
+    setHostsDraft(secret.policy.allowedHosts.join(", "));
+    setPrefixesDraft(secret.policy.allowedPathPrefixes.join(", "));
+  };
+
+  const saveEditDomains = async (secret: RedactedSecretView) => {
+    setBusyId(secret.id);
+    try {
+      const allowedHosts = hostsDraft
+        .split(",")
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean);
+      const allowedPathPrefixes = prefixesDraft
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean);
+      await onUpdatePolicy(secret.id, {
+        ...secret.policy,
+        allowedHosts,
+        allowedPathPrefixes,
+      });
+      setEditingHostsId(null);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <section className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
             <Lock className="w-4 h-4 text-emerald-400" />
-            TEE Encrypted Credential Vault
+            Credentials &amp; Domain Policies
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Plaintext secrets are sealed with AES-256-GCM. Agents only reference placeholders under checked permissions.
+            Secrets are sealed with AES-256-GCM. Agents see placeholders only and must satisfy your host &amp; method rules.
           </p>
         </div>
 
@@ -118,6 +153,7 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
           {secrets.map((secret) => {
             const badge = SERVICE_BADGE[secret.service];
             const isBusy = busyId === secret.id;
+            const isEditing = editingHostsId === secret.id;
             return (
               <div
                 key={secret.id}
@@ -157,22 +193,33 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
                       </button>
 
                       {secret.syncedToT3n && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/25">
                           T3N Synced
                         </span>
                       )}
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => onDeleteSecret(secret.id)}
-                    className="text-slate-500 hover:text-rose-400 p-1 rounded transition-colors"
-                    title="Revoke and delete credential"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onTestSecret(secret)}
+                      className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors"
+                      title="Simulate a request against this policy"
+                    >
+                      <FlaskConical className="w-3 h-3" />
+                      Test Rule
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onDeleteSecret(secret.id)}
+                      className="text-slate-500 hover:text-rose-400 p-1 rounded transition-colors"
+                      title="Revoke and delete credential"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Permission Checkboxes */}
@@ -252,17 +299,80 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/70 text-[10px] text-slate-400 flex-wrap">
-                    <Globe className="w-3 h-3 text-slate-500 shrink-0" />
-                    <span>Egress Allowlist:</span>
-                    {secret.policy.allowedHosts.map((host) => (
-                      <span
-                        key={host}
-                        className="font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800"
-                      >
-                        {host}
-                      </span>
-                    ))}
+                  {/* Domain & Path Scope */}
+                  <div className="pt-1.5 border-t border-slate-800/70 space-y-1.5">
+                    {isEditing ? (
+                      <div className="space-y-1.5 text-[11px]">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">
+                            Allowed Hosts (comma-separated)
+                          </label>
+                          <input
+                            type="text"
+                            value={hostsDraft}
+                            onChange={(e) => setHostsDraft(e.target.value)}
+                            className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 font-mono text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">
+                            Allowed Path Prefixes (comma-separated)
+                          </label>
+                          <input
+                            type="text"
+                            value={prefixesDraft}
+                            onChange={(e) => setPrefixesDraft(e.target.value)}
+                            className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 font-mono text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingHostsId(null)}
+                            className="px-2 py-0.5 rounded bg-slate-800 text-slate-300"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => saveEditDomains(secret)}
+                            className="px-2 py-0.5 rounded bg-emerald-500 text-slate-950 font-semibold"
+                          >
+                            Save Domains
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <Globe className="w-3 h-3 text-slate-500 shrink-0" />
+                          <span>Hosts:</span>
+                          {secret.policy.allowedHosts.map((host) => (
+                            <span
+                              key={host}
+                              className="font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800"
+                            >
+                              {host}
+                            </span>
+                          ))}
+                          {secret.policy.allowedPathPrefixes.length > 0 && (
+                            <span className="font-mono text-slate-500">
+                              ({secret.policy.allowedPathPrefixes.join(", ")})
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => startEditDomains(secret)}
+                          className="text-slate-400 hover:text-emerald-300 inline-flex items-center gap-0.5 shrink-0"
+                          title="Edit allowed domains & path prefixes"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
