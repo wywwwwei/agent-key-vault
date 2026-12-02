@@ -17,7 +17,7 @@ describe("MCP Server JSON-RPC Handler", () => {
       backend
     );
     expect((init?.result as { serverInfo: { name: string } }).serverInfo.name).toBe(
-      "t3-enclave-vault-mcp"
+      "agent-key-vault-mcp"
     );
 
     const list = await handleMcpMessage(

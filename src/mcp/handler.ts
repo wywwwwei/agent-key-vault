@@ -19,7 +19,7 @@ export const MCP_TOOLS = [
   {
     name: "vault_list_capabilities",
     description:
-      "List available encrypted credentials in the T3 Enclave Vault. Returns ONLY credential IDs, {{vault.*}} placeholders, allowed hosts, and permission summaries—never plaintext secrets.",
+      "List available encrypted credentials in Agent Key Vault. Returns ONLY credential IDs, {{vault.*}} placeholders, allowed hosts, and permission summaries—never plaintext secrets.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -108,7 +108,7 @@ export async function handleMcpMessage(
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
           serverInfo: {
-            name: "t3-enclave-vault-mcp",
+            name: "agent-key-vault-mcp",
             version: "1.0.0",
           },
         },

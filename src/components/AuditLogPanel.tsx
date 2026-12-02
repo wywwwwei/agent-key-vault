@@ -64,7 +64,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
   const handleExportProof = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      protocol: "T3-Enclave-Vault-HashChained-ECDSA-P256",
+      protocol: "Agent-Key-Vault-HashChained-ECDSA-P256",
       entryCount: entries.length,
       headHash: entries.length > 0 ? entries[entries.length - 1].entryHash : null,
       entries,
@@ -75,7 +75,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `t3-enclave-vault-audit-proof-${Date.now()}.json`;
+    a.download = `agent-key-vault-audit-proof-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };

@@ -18,15 +18,15 @@ async function main() {
         ethPrivateKey: process.env.T3N_ETH_KEY,
         orgDid: process.env.T3N_ORG_DID,
       });
-      console.error(`[t3-enclave-vault-mcp] Connected to T3 Cloud Enclave (${env})`);
+      console.error(`[agent-key-vault-mcp] Connected to T3 Cloud Enclave (${env})`);
     } catch (err) {
       console.error(
-        `[t3-enclave-vault-mcp] T3N connection failed, falling back to Local Vault:`,
+        `[agent-key-vault-mcp] T3N connection failed, falling back to Local Vault:`,
         err instanceof Error ? err.message : err
       );
     }
   } else {
-    console.error(`[t3-enclave-vault-mcp] Local Vault active (${vaultPath})`);
+    console.error(`[agent-key-vault-mcp] Local Vault active (${vaultPath})`);
   }
 
   const rl = createInterface({
@@ -58,6 +58,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("[t3-enclave-vault-mcp] Fatal error:", err);
+  console.error("[agent-key-vault-mcp] Fatal error:", err);
   process.exit(1);
 });

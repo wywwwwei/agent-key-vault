@@ -49,7 +49,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="font-semibold text-sm tracking-tight text-slate-100">
-                T3 Enclave Vault
+                Agent Key Vault
               </span>
               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
                 {compact ? "EXT MV3" : "CONTROL PLANE"}

@@ -4,7 +4,11 @@ import { dirname, join } from "node:path";
 import type { KeyValueStore } from "./storage";
 
 export function getDefaultVaultFilePath(): string {
-  return process.env.T3_VAULT_PATH || join(homedir(), ".t3-enclave-vault", "vault.json");
+  return (
+    process.env.AGENT_VAULT_PATH ||
+    process.env.T3_VAULT_PATH ||
+    join(homedir(), ".agent-key-vault", "vault.json")
+  );
 }
 
 export class FileKeyValueStore implements KeyValueStore {

@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "T3 Enclave Vault · AI Credential & API Firewall",
+  "name": "Agent Key Vault · AI Credential & API Firewall",
   "version": "1.0.0",
   "description": "Zero-plaintext AI credential vault with least-privilege egress guardrails, MCP support, and tamper-evident audit logs.",
   "permissions": ["storage", "activeTab", "sidePanel"],
@@ -9,7 +9,7 @@
   ],
   "action": {
     "default_popup": "extension.html",
-    "default_title": "Open T3 Enclave Vault",
+    "default_title": "Open Agent Key Vault",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

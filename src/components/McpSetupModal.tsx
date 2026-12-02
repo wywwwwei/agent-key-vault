@@ -9,11 +9,11 @@ interface McpSetupModalProps {
 const MCP_CONFIG_SNIPPET = JSON.stringify(
   {
     mcpServers: {
-      "t3-enclave-vault": {
+      "agent-key-vault": {
         command: "node",
-        args: ["/path/to/t3-enclave-vault/dist-mcp/server.mjs"],
+        args: ["/path/to/agent-key-vault/dist-mcp/server.mjs"],
         env: {
-          T3_VAULT_PATH: "~/.t3-enclave-vault/vault.json",
+          AGENT_VAULT_PATH: "~/.agent-key-vault/vault.json",
         },
       },
     },

@@ -1,5 +1,5 @@
 {
-  "name": "t3-vaultguard",
+  "name": "agent-key-vault",
   "version": "1.0.0",
   "private": true,
   "type": "module",
