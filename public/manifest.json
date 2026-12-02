@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "T3 VaultGuard · Privacy-Safe AI Credential Vault",
+  "version": "1.0.0",
+  "description": "Privacy-safe AI Agent Credential & API Vault powered by Terminal 3 TEE Enclave, least-privilege guardrails, and tamper-evident audit logs.",
+  "permissions": ["storage", "activeTab", "sidePanel"],
+  "host_permissions": [
+    "https://api.github.com/*",
+    "https://cn-api.sg.testnet.t3n.terminal3.io/*",
+    "https://cn-api.sg.prod.t3n.terminal3.io/*"
+  ],
+  "action": {
+    "default_popup": "extension.html",
+    "default_title": "Open T3 VaultGuard Workbench",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "extension.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

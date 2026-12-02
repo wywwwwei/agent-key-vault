@@ -1,0 +1,35 @@
+{
+  "name": "t3-vaultguard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Privacy-safe AI Credential & API Vault Workbench (Web + Chrome Extension) powered by Terminal 3 TEE Enclave",
+  "scripts": {
+    "dev": "vite",
+    "build": "node ./node_modules/typescript/lib/tsc.js --noEmit && vite build",
+    "build:ext": "node ./node_modules/typescript/lib/tsc.js --noEmit && vite build --config vite.extension.config.ts",
+    "build:all": "npm run build && npm run build:ext",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "node ./node_modules/typescript/lib/tsc.js --noEmit"
+  },
+  "dependencies": {
+    "@terminal3/t3n-client": "^0.9.0",
+    "@terminal3/t3n-sdk": "^5.45.0",
+    "lucide-react": "^1.47.0",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.38",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "^10.5.0",
+    "postcss": "^8.5.10",
+    "tailwindcss": "^3.4.19",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.21",
+    "vitest": "^2.1.9"
+  }
+}

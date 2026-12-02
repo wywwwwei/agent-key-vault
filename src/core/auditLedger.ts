@@ -1,0 +1,259 @@
+import {
+  canonicalStringify,
+  EnclaveSigningIdentity,
+  generateEnclaveSigningIdentity,
+  importSigningIdentity,
+  sha256Hex,
+  signHexDigest,
+  verifyHexDigestSignature,
+} from "./crypto";
+import { KeyValueStore, unifiedStorage } from "./storage";
+import {
+  AuditEntry,
+  AuditVerdict,
+  EnclaveMode,
+  LedgerVerificationResult,
+} from "./types";
+
+export const GENESIS_HASH = "0".repeat(64);
+const LEDGER_STORAGE_KEY = "t3_vaultguard_audit_ledger_v1";
+const SIGNER_STORAGE_KEY = "t3_vaultguard_enclave_signer_v1";
+
+export interface AppendAuditParams {
+  enclaveMode: EnclaveMode;
+  actor: string;
+  credentialId: string;
+  credentialName: string;
+  placeholder: string;
+  method: string;
+  targetUrl: string;
+  egressHost: string;
+  verdict: AuditVerdict;
+  statusCode?: number;
+  denyReason?: string;
+  policySummary: string;
+  requestPayloadForDigest: unknown;
+  timestampMs?: number;
+}
+
+interface PersistedSigner {
+  publicKeyJwk: JsonWebKey;
+  privateKeyJwk: JsonWebKey;
+}
+
+export class AuditLedger {
+  private readonly store: KeyValueStore;
+  private signerPromise: Promise<EnclaveSigningIdentity> | null = null;
+
+  constructor(store: KeyValueStore = unifiedStorage) {
+    this.store = store;
+  }
+
+  private async getSigner(): Promise<EnclaveSigningIdentity> {
+    if (!this.signerPromise) {
+      this.signerPromise = (async () => {
+        const raw = await this.store.getItem(SIGNER_STORAGE_KEY);
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as PersistedSigner;
+            if (parsed.privateKeyJwk && parsed.publicKeyJwk) {
+              return await importSigningIdentity(
+                parsed.privateKeyJwk,
+                parsed.publicKeyJwk
+              );
+            }
+          } catch {
+            // Re-generate fresh enclave identity if stored key is unreadable
+          }
+        }
+        const generated = await generateEnclaveSigningIdentity();
+        await this.store.setItem(
+          SIGNER_STORAGE_KEY,
+          JSON.stringify({
+            publicKeyJwk: generated.publicKeyJwk,
+            privateKeyJwk: generated.privateKeyJwk,
+          })
+        );
+        return generated;
+      })();
+    }
+    return this.signerPromise;
+  }
+
+  async getEntries(): Promise<AuditEntry[]> {
+    const raw = await this.store.getItem(LEDGER_STORAGE_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as AuditEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async append(params: AppendAuditParams): Promise<AuditEntry> {
+    const entries = await this.getEntries();
+    const signer = await this.getSigner();
+    const prevHash = entries.length > 0 ? entries[entries.length - 1].entryHash : GENESIS_HASH;
+    const seq = entries.length + 1;
+    const timestampMs = params.timestampMs ?? Date.now();
+    const timestamp = new Date(timestampMs).toISOString();
+    const requestDigest = await sha256Hex(canonicalStringify(params.requestPayloadForDigest));
+
+    const bodyForHash = {
+      seq,
+      timestamp,
+      timestampMs,
+      enclaveMode: params.enclaveMode,
+      actor: params.actor,
+      credentialId: params.credentialId,
+      credentialName: params.credentialName,
+      placeholder: params.placeholder,
+      method: params.method,
+      targetUrl: params.targetUrl,
+      egressHost: params.egressHost,
+      verdict: params.verdict,
+      statusCode: params.statusCode,
+      denyReason: params.denyReason,
+      policySummary: params.policySummary,
+      requestDigest,
+      prevHash,
+    };
+
+    const entryHash = await sha256Hex(canonicalStringify(bodyForHash));
+    const signature = await signHexDigest(signer.privateKey, entryHash);
+
+    const entry: AuditEntry = {
+      ...bodyForHash,
+      entryHash,
+      signature,
+      signerPublicKeyJwk: signer.publicKeyJwk,
+    };
+
+    const nextEntries = [...entries, entry];
+    await this.store.setItem(LEDGER_STORAGE_KEY, JSON.stringify(nextEntries));
+    return entry;
+  }
+
+  async verifyChain(entriesOverride?: AuditEntry[]): Promise<LedgerVerificationResult> {
+    const entries = entriesOverride ?? (await this.getEntries());
+    if (entries.length === 0) {
+      return { valid: true, checkedCount: 0 };
+    }
+
+    let expectedPrevHash = GENESIS_HASH;
+
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry.seq !== i + 1) {
+        return {
+          valid: false,
+          checkedCount: i,
+          brokenAtSeq: entry.seq,
+          error: `Sequence mismatch: expected seq=${i + 1}, got seq=${entry.seq}`,
+        };
+      }
+      if (entry.prevHash !== expectedPrevHash) {
+        return {
+          valid: false,
+          checkedCount: i,
+          brokenAtSeq: entry.seq,
+          error: `Hash chain broken (seq=${entry.seq}): prevHash does not match previous entryHash`,
+        };
+      }
+
+      const recomputedHash = await sha256Hex(
+        canonicalStringify({
+          seq: entry.seq,
+          timestamp: entry.timestamp,
+          timestampMs: entry.timestampMs,
+          enclaveMode: entry.enclaveMode,
+          actor: entry.actor,
+          credentialId: entry.credentialId,
+          credentialName: entry.credentialName,
+          placeholder: entry.placeholder,
+          method: entry.method,
+          targetUrl: entry.targetUrl,
+          egressHost: entry.egressHost,
+          verdict: entry.verdict,
+          statusCode: entry.statusCode,
+          denyReason: entry.denyReason,
+          policySummary: entry.policySummary,
+          requestDigest: entry.requestDigest,
+          prevHash: entry.prevHash,
+        })
+      );
+
+      if (recomputedHash !== entry.entryHash) {
+        return {
+          valid: false,
+          checkedCount: i,
+          brokenAtSeq: entry.seq,
+          error: `Tampering detected (seq=${entry.seq}): SHA-256 content digest mismatch`,
+        };
+      }
+
+      const sigValid = await verifyHexDigestSignature(
+        entry.signerPublicKeyJwk,
+        entry.entryHash,
+        entry.signature
+      );
+
+      if (!sigValid) {
+        return {
+          valid: false,
+          checkedCount: i,
+          brokenAtSeq: entry.seq,
+          error: `Invalid ECDSA signature (seq=${entry.seq}): Enclave signature verification failed`,
+        };
+      }
+
+      expectedPrevHash = entry.entryHash;
+    }
+
+    return { valid: true, checkedCount: entries.length };
+  }
+
+  /**
+   * Non-destructive tamper test: clones the ledger, mutates one entry,
+   * and proves that cryptographic verification catches the tampering immediately.
+   */
+  async simulateTamperDetection(targetSeq?: number): Promise<{
+    tamperedSeq: number;
+    verification: LedgerVerificationResult;
+  }> {
+    const entries = await this.getEntries();
+    if (entries.length === 0) {
+      return {
+        tamperedSeq: 0,
+        verification: {
+          valid: false,
+          checkedCount: 0,
+          error: "Audit ledger is empty. Execute a Vault or Agent action before simulating tampering.",
+        },
+      };
+    }
+
+    const cloned = entries.map((e) => ({ ...e }));
+    const idx =
+      targetSeq && targetSeq >= 1 && targetSeq <= cloned.length
+        ? targetSeq - 1
+        : Math.floor(cloned.length / 2);
+
+    cloned[idx] = {
+      ...cloned[idx],
+      verdict: cloned[idx].verdict === "DENIED" ? "ALLOWED" : "DENIED",
+      targetUrl: `${cloned[idx].targetUrl}?tampered=1`,
+    };
+
+    const verification = await this.verifyChain(cloned);
+    return {
+      tamperedSeq: cloned[idx].seq,
+      verification,
+    };
+  }
+
+  async clearForReset(): Promise<void> {
+    await this.store.removeItem(LEDGER_STORAGE_KEY);
+  }
+}

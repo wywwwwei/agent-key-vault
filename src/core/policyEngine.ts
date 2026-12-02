@@ -1,0 +1,298 @@
+import {
+  CredentialPolicy,
+  HttpMethod,
+  PolicyEvaluationResult,
+  ServiceKind,
+} from "./types";
+
+const rateWindowMap = new Map<string, number[]>();
+
+export function defaultPolicyForService(service: ServiceKind): CredentialPolicy {
+  switch (service) {
+    case "github":
+      return {
+        flags: {
+          readOnly: true,
+          allowRead: true,
+          allowCommentOrLabel: false,
+          allowWrite: false,
+          blockDelete: true,
+          enforceEgressAllowlist: true,
+        },
+        allowedHosts: ["api.github.com"],
+        allowedPathPrefixes: ["/repos/", "/user", "/search/issues"],
+        blockedPathPatterns: ["/settings", "/keys", "/hooks", "/delete", "/transfer"],
+        rateLimitPerMinute: 30,
+      };
+    case "email":
+      return {
+        flags: {
+          readOnly: true,
+          allowRead: true,
+          allowCommentOrLabel: false,
+          allowWrite: false,
+          blockDelete: true,
+          enforceEgressAllowlist: true,
+        },
+        allowedHosts: ["gmail.googleapis.com", "graph.microsoft.com"],
+        allowedPathPrefixes: ["/gmail/v1/users/me/messages", "/gmail/v1/users/me/threads", "/v1.0/me/messages"],
+        blockedPathPatterns: ["/send", "/trash", "/delete", "/batchdelete", "/settings"],
+        rateLimitPerMinute: 20,
+      };
+    case "llm":
+      return {
+        flags: {
+          readOnly: false,
+          allowRead: true,
+          allowCommentOrLabel: false,
+          allowWrite: true,
+          blockDelete: true,
+          enforceEgressAllowlist: true,
+        },
+        allowedHosts: ["api.openai.com", "openrouter.ai", "api.deepseek.com"],
+        allowedPathPrefixes: ["/v1/chat/completions", "/api/v1/chat/completions", "/chat/completions"],
+        blockedPathPatterns: ["/files", "/assistants", "/fine_tuning", "/delete"],
+        rateLimitPerMinute: 15,
+      };
+    case "slack":
+      return {
+        flags: {
+          readOnly: true,
+          allowRead: true,
+          allowCommentOrLabel: false,
+          allowWrite: false,
+          blockDelete: true,
+          enforceEgressAllowlist: true,
+        },
+        allowedHosts: ["slack.com"],
+        allowedPathPrefixes: ["/api/conversations.", "/api/users."],
+        blockedPathPatterns: ["/api/chat.delete", "/api/admin.", "/api/files.delete"],
+        rateLimitPerMinute: 20,
+      };
+    default:
+      return {
+        flags: {
+          readOnly: true,
+          allowRead: true,
+          allowCommentOrLabel: false,
+          allowWrite: false,
+          blockDelete: true,
+          enforceEgressAllowlist: true,
+        },
+        allowedHosts: ["api.example.com"],
+        allowedPathPrefixes: ["/v1/"],
+        blockedPathPatterns: ["/delete", "/admin"],
+        rateLimitPerMinute: 20,
+      };
+  }
+}
+
+export function summarizePolicy(policy: CredentialPolicy): string {
+  const modes: string[] = [];
+  if (policy.flags.readOnly) {
+    modes.push("Read-Only / No-Delete (GET-only)");
+  } else {
+    if (policy.flags.allowRead) modes.push("READ");
+    if (policy.flags.allowCommentOrLabel) modes.push("COMMENT/LABEL");
+    if (policy.flags.allowWrite) modes.push("WRITE");
+    if (policy.flags.blockDelete) modes.push("NO-DELETE");
+  }
+  if (policy.flags.enforceEgressAllowlist) {
+    modes.push(`Egress:[${policy.allowedHosts.join(",")}]`);
+  }
+  return modes.join(" · ");
+}
+
+function isCommentOrLabelPath(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  return (
+    /\/issues\/\d+\/comments$/.test(lower) ||
+    /\/issues\/\d+\/labels$/.test(lower) ||
+    /\/pulls\/\d+\/comments$/.test(lower)
+  );
+}
+
+export function clearRateLimitWindow(credentialId?: string): void {
+  if (credentialId) {
+    rateWindowMap.delete(credentialId);
+  } else {
+    rateWindowMap.clear();
+  }
+}
+
+export function evaluatePolicy(
+  credentialId: string,
+  policy: CredentialPolicy,
+  methodInput: HttpMethod,
+  targetUrl: string,
+  nowMs: number = Date.now()
+): PolicyEvaluationResult {
+  const method = methodInput.toUpperCase() as HttpMethod;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    return {
+      allowed: false,
+      reason: "Invalid target URL rejected by TEE Enclave",
+      ruleMatched: "URL_VALIDATION",
+      method,
+      host: "invalid",
+      path: "/",
+    };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname;
+
+  if (parsed.protocol !== "https:" && host !== "localhost" && host !== "127.0.0.1") {
+    return {
+      allowed: false,
+      reason: `Plaintext transport (${parsed.protocol}) rejected to prevent credential exposure`,
+      ruleMatched: "HTTPS_REQUIRED",
+      method,
+      host,
+      path,
+    };
+  }
+
+  if (policy.expiresAtMs && nowMs > policy.expiresAtMs) {
+    return {
+      allowed: false,
+      reason: "Credential grant window has expired (TTL Expired)",
+      ruleMatched: "EXPIRY_CHECK",
+      method,
+      host,
+      path,
+    };
+  }
+
+  if (policy.flags.enforceEgressAllowlist) {
+    const normalizedHosts = policy.allowedHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
+    if (!normalizedHosts.includes(host)) {
+      return {
+        allowed: false,
+        reason: `Egress Firewall: Target host "${host}" is not in allowlist [${normalizedHosts.join(", ") || "empty"}]; token exfiltration blocked`,
+        ruleMatched: "EGRESS_ALLOWLIST",
+        method,
+        host,
+        path,
+      };
+    }
+  }
+
+  if (policy.flags.blockDelete) {
+    if (method === "DELETE") {
+      return {
+        allowed: false,
+        reason: "Policy Blocked (No-Delete): Hard DELETE prohibition is enabled on this credential",
+        ruleMatched: "BLOCK_DELETE_METHOD",
+        method,
+        host,
+        path,
+      };
+    }
+    const lowerPath = path.toLowerCase();
+    const matchedDanger = policy.blockedPathPatterns.find((p) =>
+      p.trim() ? lowerPath.includes(p.trim().toLowerCase()) : false
+    );
+    if (matchedDanger) {
+      return {
+        allowed: false,
+        reason: `High-Risk Path Blocked: Path "${path}" matched blocked pattern "${matchedDanger}"`,
+        ruleMatched: "BLOCKED_PATH_PATTERN",
+        method,
+        host,
+        path,
+      };
+    }
+  }
+
+  if (policy.flags.readOnly) {
+    if (method !== "GET" && method !== "HEAD") {
+      return {
+        allowed: false,
+        reason: `Read-Only Guard: Credential permits GET/HEAD only; rejected ${method} ${path}`,
+        ruleMatched: "READ_ONLY_GUARD",
+        method,
+        host,
+        path,
+      };
+    }
+  } else {
+    if (method === "GET" || method === "HEAD") {
+      if (!policy.flags.allowRead) {
+        return {
+          allowed: false,
+          reason: "Read permission is unchecked (allowRead=false)",
+          ruleMatched: "READ_PERMISSION_MISSING",
+          method,
+          host,
+          path,
+        };
+      }
+    } else if (method === "POST" || method === "PATCH" || method === "PUT") {
+      const commentPath = isCommentOrLabelPath(path);
+      if (commentPath) {
+        if (!policy.flags.allowCommentOrLabel && !policy.flags.allowWrite) {
+          return {
+            allowed: false,
+            reason: `Comment/Label permission is unchecked; rejected ${method} ${path}`,
+            ruleMatched: "COMMENT_PERMISSION_MISSING",
+            method,
+            host,
+            path,
+          };
+        }
+      } else if (!policy.flags.allowWrite) {
+        return {
+          allowed: false,
+          reason: `General write permission is unchecked (allowWrite=false); rejected ${method} ${path}`,
+          ruleMatched: "WRITE_PERMISSION_MISSING",
+          method,
+          host,
+          path,
+        };
+      }
+    }
+  }
+
+  if (policy.allowedPathPrefixes.length > 0) {
+    const allowed = policy.allowedPathPrefixes.some((prefix) =>
+      path.toLowerCase().startsWith(prefix.trim().toLowerCase())
+    );
+    if (!allowed) {
+      return {
+        allowed: false,
+        reason: `Scope Denied: Path "${path}" is outside allowed prefixes [${policy.allowedPathPrefixes.join(", ")}]`,
+        ruleMatched: "PATH_PREFIX_ALLOWLIST",
+        method,
+        host,
+        path,
+      };
+    }
+  }
+
+  const timestamps = (rateWindowMap.get(credentialId) ?? []).filter((t) => nowMs - t < 60_000);
+  if (timestamps.length >= policy.rateLimitPerMinute) {
+    return {
+      allowed: false,
+      reason: `Rate Limit Exceeded: Over ${policy.rateLimitPerMinute} TEE calls/min`,
+      ruleMatched: "RATE_LIMIT",
+      method,
+      host,
+      path,
+    };
+  }
+  timestamps.push(nowMs);
+  rateWindowMap.set(credentialId, timestamps);
+
+  return {
+    allowed: true,
+    ruleMatched: policy.flags.readOnly ? "PASS_READ_ONLY" : "PASS_SCOPED_POLICY",
+    method,
+    host,
+    path,
+  };
+}

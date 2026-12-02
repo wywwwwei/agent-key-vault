@@ -1,0 +1,48 @@
+package t3n:vault-proxy@0.1.0;
+
+/// Terminal 3 Host API capabilities inside the T3N Wasmtime TEE Enclave.
+interface kv-store {
+    get: func(map-name: string, key: string) -> option<list<u8>>;
+    set: func(map-name: string, key: string, value: list<u8>) -> result<_, string>;
+    delete: func(map-name: string, key: string) -> result<_, string>;
+}
+
+interface http-with-placeholders {
+    record http-header {
+        name: string,
+        value: string,
+    }
+
+    record http-request {
+        method: string,
+        url: string,
+        headers: list<http-header>,
+        body: option<list<u8>>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<http-header>,
+        body: list<u8>,
+    }
+
+    /// Outbound HTTP request routed through T3N egress allowlist.
+    /// Placeholders such as `{{vault.github_pat}}` are resolved inside the TEE host boundary
+    /// and never enter untrusted AI planner context.
+    send: func(req: http-request) -> result<http-response, string>;
+}
+
+interface signing {
+    /// Sign SHA-256 audit log digest using the enclave's hardware-bound key.
+    sign: func(payload: list<u8>) -> result<list<u8>, string>;
+}
+
+world vault-proxy {
+    import kv-store;
+    import http-with-placeholders;
+    import signing;
+
+    export store-policy: func(input: list<u8>) -> result<list<u8>, string>;
+    export proxy-execute: func(input: list<u8>) -> result<list<u8>, string>;
+    export verify-audit-head: func(input: list<u8>) -> result<list<u8>, string>;
+}
