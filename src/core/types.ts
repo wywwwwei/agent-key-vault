@@ -4,7 +4,10 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
 
 export type T3nEnvironment = "sandbox" | "testnet" | "production";
 
-export type EnclaveMode = "local-tee" | "t3n-live";
+export type ExecutionMode =
+  | "local-vault"
+  | "t3-remote-unattested"
+  | "t3-hardware-tee";
 
 export interface PermissionFlags {
   /** Read-Only / No-Delete: permits GET/HEAD only and blocks all write/delete requests */
@@ -46,7 +49,7 @@ export interface SealedSecretRecord {
   /** HTTP injection header name, e.g. "Authorization" or "X-API-Key" */
   headerName: string;
   headerPrefix: string;
-  /** AES-256-GCM ciphertext and IV (unsealed strictly inside the Enclave boundary) */
+  /** AES-256-GCM ciphertext and IV (unsealed only inside the proxy execution function) */
   ciphertextB64: string;
   ivB64: string;
   version: number;
@@ -73,7 +76,7 @@ export interface AuditEntry {
   seq: number;
   timestamp: string;
   timestampMs: number;
-  enclaveMode: EnclaveMode;
+  executionMode: ExecutionMode;
   actor: string;
   credentialId: string;
   credentialName: string;
@@ -110,7 +113,7 @@ export interface EnclaveExecutionTrace {
     headers: Record<string, string>;
     bodyPreview?: string;
   };
-  /** Evaluation performed inside the TEE Enclave boundary */
+  /** Evaluation performed by the policy engine before secret unsealing */
   enclaveVerdict: PolicyEvaluationResult;
   /** Scrubbed response snippet returned to the AI planner */
   sanitizedOutputPreview: string;

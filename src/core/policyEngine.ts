@@ -135,7 +135,7 @@ export function evaluatePolicy(
   } catch {
     return {
       allowed: false,
-      reason: "Invalid target URL rejected by TEE Enclave",
+      reason: "Invalid target URL rejected by Policy Engine",
       ruleMatched: "URL_VALIDATION",
       method,
       host: "invalid",
@@ -278,7 +278,7 @@ export function evaluatePolicy(
   if (timestamps.length >= policy.rateLimitPerMinute) {
     return {
       allowed: false,
-      reason: `Rate Limit Exceeded: Over ${policy.rateLimitPerMinute} TEE calls/min`,
+      reason: `Rate Limit Exceeded: Over ${policy.rateLimitPerMinute} proxy calls/min`,
       ruleMatched: "RATE_LIMIT",
       method,
       host,

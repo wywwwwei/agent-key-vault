@@ -1,0 +1,68 @@
+# Security Model & Threat Boundaries
+
+This document defines the exact security guarantees, trust boundaries, and non-goals of **Agent Key Vault**. Security claims are scoped strictly to what the current implementation enforces and can cryptographically verify.
+
+---
+
+## 1. Execution & Trust Modes
+
+Agent Key Vault separates **credential storage/execution** from **AI planning** via the `VaultBackend` abstraction (`src/core/vaultBackend.ts`). There are three distinct execution modes (`ExecutionMode`):
+
+| Mode (`ExecutionMode`) | Where Secrets Are Stored & Unsealed | Hardware TEE? | Remote Attestation Verified? |
+| :--- | :--- | :--- | :--- |
+| **`local-vault`** *(Default)* | Local process/browser storage (`~/.agent-key-vault/vault.json`, `localStorage`, or `chrome.storage.local`) | **No** (software AES-256-GCM) | **No** |
+| **`t3-remote-unattested`** | Remote Terminal 3 node accessed without verified hardware quote (`unsafe_trust_server` fallback or plain API-key `discoverWhoami`) | **Unverified** (treated as standard remote TLS server) | **No** |
+| **`t3-hardware-tee`** | Remote Terminal 3 TEE cluster where `resolveTrustAnchor()` returned a pinned `TrustAnchor` and hardware quote verification (`verifyDkgAttestation` / verified `T3nClient.handshake()`) succeeded | **Yes** (Intel TDX / AMD SEV-SNP) | **Yes** |
+
+> **Labeling Rule**: Only `t3-hardware-tee` (connected with verified remote attestation) represents a hardware **TEE**. `local-vault` is a local software vault and policy proxy—it does **not** provide hardware memory encryption or enclave isolation.
+
+---
+
+## 2. Concrete, Verifiable Guarantees (What It Actually Enforces)
+
+Instead of blanket "zero plaintext" or "unbreakable" claims, Agent Key Vault provides these specific, testable guarantees:
+
+1. **No Plaintext Secrets in AI Agent Context or MCP Tool Responses**
+   - `listSecrets()`, `getCapabilities()`, and the MCP tool `vault_list_capabilities` return **only** `credentialId`, `{{vault.*}}` placeholders, `last4` character tails, and policy summaries.
+   - `executeWithEnclaveProxy()` / `vault_http_request` accepts placeholder-only request metadata from the Agent; plaintext is unsealed only inside the proxy execution function for header injection, and `scrubResponseForAgent()` strips exact secret matches plus common token prefixes (`ghp_`/`sk-`/`ya29.`) and sensitive JSON keys (`redactSecretsFromJson`) before returning response text to the Agent.
+   - **Honest limit**: Plaintext *does* exist transiently in the Vault proxy process memory during outbound `fetch` execution, and in `local-vault` mode the local AES-256-GCM key (`MASTER_KEY_STORAGE_KEY`) is stored alongside the ciphertext in the local store.
+
+2. **Policy Firewall Enforcement Before Secret Injection**
+   - `evaluatePolicy()` (`src/core/policyEngine.ts`) runs **before** any secret is unsealed:
+     - **HTTPS Required**: Rejects `http://` targets (except `localhost` / `127.0.0.1`).
+     - **Egress Allowlist (`enforceEgressAllowlist`)**: Exact lowercase `URL.hostname` matching against `allowedHosts` (prevents subdomain/suffix spoofing like `api.example.com.attacker.dev`).
+     - **Read-Only / Method Guards**: `readOnly: true` allows only `GET` and `HEAD`; `blockDelete: true` hard-blocks `DELETE` and `blockedPathPatterns` (`/settings`, `/keys`, `/hooks`, `/delete`, `/transfer`); `allowedPathPrefixes` restricts request paths; per-credential sliding-window rate limits and optional TTL expiry are enforced.
+   - If policy evaluation fails, the secret is never unsealed and no outbound `fetch` is issued.
+
+3. **Scoped Audit Integrity Detection (`AuditLedger`)**
+   - Each entry links to the previous entry via `prevHash → entryHash` (`SHA-256` over deterministic canonical JSON) and carries an **ECDSA P-256** signature over `entryHash`.
+   - **What it detects**:
+     - Accidental file corruption, truncation, or missing/reordered entries (`seq` / `prevHash` mismatch).
+     - Naive post-hoc modification of any entry's URL, verdict, actor, or timestamp when hashes/signatures are not validly re-computed.
+     - Full-chain forgery or truncation **if** the user compares against a previously exported proof (`Export JSON`) or head hash stored outside the compromised machine, **or** when signing is performed inside an attested `t3-hardware-tee`.
+   - **What it does NOT detect by itself**:
+     - In `local-vault` mode, the ECDSA signing private key (`SIGNER_STORAGE_KEY`) is stored in the **same** local store as the audit entries. An attacker with write access to the local store can read that key, modify historical entries, and re-sign the entire chain—unless you verify against an externally saved head hash / JSON proof.
+
+---
+
+## 3. Threat Model Matrix (In-Scope vs. Out-of-Scope)
+
+| Threat Scenario | In Scope? | Status & Explanation |
+| :--- | :--- | :--- |
+| **1. Prompt Injection tricks Agent into leaking credentials** | **Yes** | **Mitigated.** The AI Agent context and MCP `vault_list_capabilities` only contain `{{vault.*}}` placeholders and `last4`. Even if prompted to print or exfiltrate secrets, the Agent has no raw secret to output, and `scrubResponseForAgent()` redacts echoed tokens from upstream responses. |
+| **2. Agent tries to read raw credentials directly** | **Yes** | **Mitigated.** No API, UI view, or MCP tool exposes raw stored secret values or ciphertext back to the Agent. |
+| **3. Agent sends authenticated requests to an unauthorized domain** | **Yes** | **Mitigated.** `evaluatePolicy()` verifies `URL.hostname` against `allowedHosts` before unsealing the secret. Requests to unapproved domains (e.g., `evil-collector.attacker.dev`) are blocked (`403 DENIED`) before secret unsealing. |
+| **4. Agent attempts `DELETE` or high-risk write operations** | **Yes** | **Mitigated.** With `readOnly` (`GET`/`HEAD` only) or `blockDelete` enabled, `DELETE`, unapproved `POST`/`PUT`/`PATCH`, and blocked path patterns (`/delete`, `/settings`, etc.) are rejected (`403 DENIED`) before secret unsealing. |
+| **5. Malicious process running under the same OS user** | **No** *(local-vault)* | **Out of Scope in `local-vault`.** Same-UID processes can read `~/.agent-key-vault/vault.json` (`0600` protects other OS users, not same-UID processes), inspect process memory, or modify local files. Even in `t3-hardware-tee`, a compromised local process can misuse the user's local session/auth token. |
+| **6. Local `root` or Administrator attacker** | **No** | **Out of Scope.** A privileged local attacker can inspect process memory, read any file or browser storage, tamper with local binaries, or capture credentials as they are typed or injected. Hardware TEE protects *remote* node memory from remote cloud operators, not a compromised *local* endpoint. |
+| **7. Offline copy of the Vault file (`vault.json` / browser storage)** | **No** *(current local-vault)* | **Out of Scope in current `local-vault`.** Currently, `MASTER_KEY_STORAGE_KEY` (AES-256-GCM key JWK) and ciphertext (`VAULT_STORAGE_KEY`) are persisted inside the same JSON store without passphrase KEK wrapping or OS Keychain sealing. Anyone obtaining a copy of `vault.json` can decrypt stored secrets offline. *(OS Keychain / passphrase-derived KEK wrapping is required to defend against offline file theft.)* |
+| **8. Malicious browser extension** | **No** | **Out of Scope.** A malicious browser extension with host/storage/debugger permissions can inspect web page DOM/memory, intercept `fetch`, or compromise browser-hosted keys. |
+| **9. Tampered local dependencies or build chain** | **No** | **Out of Scope.** Compromised `npm` packages, Vite/esbuild plugins, or modified `dist-mcp/server.mjs` execute arbitrary JavaScript in the same process and can bypass policy checks or exfiltrate unsealed secrets. |
+
+---
+
+## 4. Operational Recommendations
+
+- **Least Privilege**: Keep `Read-Only (GET Only)` and `Hard-Block DELETE` checked unless write access is strictly required, and narrow `allowedHosts` and `allowedPathPrefixes` to the minimum endpoints needed.
+- **External Audit Anchoring**: Periodically click **Export JSON** on the Audit Log panel and store the proof/head hash outside the local host if you need to detect full-chain re-signing after a local compromise.
+- **Remote Hardware Isolation**: When storing secrets outside your local machine or sharing across remote/cloud agents, connect to a verified `t3-hardware-tee` backend with a pinned `TrustAnchor` (avoiding `unsafe_trust_server` in production).

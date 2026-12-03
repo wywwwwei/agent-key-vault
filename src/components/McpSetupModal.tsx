@@ -92,7 +92,7 @@ export const McpSetupModal: React.FC<McpSetupModalProps> = ({ open, onClose }) =
 
           <div className="rounded-lg bg-slate-950/60 border border-slate-800/80 p-2.5 text-[11px] text-slate-400 space-y-1">
             <div className="font-medium text-slate-300">Exposed MCP Tools:</div>
-            <div>• <code className="text-emerald-300">vault_list_capabilities</code> — list placeholders &amp; allowlists (zero plaintext)</div>
+            <div>• <code className="text-emerald-300">vault_list_capabilities</code> — list placeholders &amp; allowlists (no plaintext returned to Agent)</div>
             <div>• <code className="text-emerald-300">vault_http_request</code> — execute policy-checked HTTPS requests</div>
             <div>• <code className="text-emerald-300">vault_audit_recent</code> — inspect recent entries &amp; verify chain integrity</div>
           </div>

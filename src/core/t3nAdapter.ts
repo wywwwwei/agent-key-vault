@@ -1,18 +1,23 @@
 import {
   NODE_URLS,
+  SevSnpCollateral,
   SessionOrgDataClient,
   T3nClient,
   createEthAuthInput,
   createOrgDataClientFromSession,
+  detectQuoteVendor,
   discoverWhoami,
   eth_get_address,
   fetchDkgAttestation,
+  fetchMlKemPublicKey,
+  fetchSevSnpCollateral,
   loadWasmComponent,
   maskKeyMaterial,
   metamask_sign,
   redactSecretsFromJson,
   resolveTrustAnchor,
   setEnvironment,
+  verifyDkgAttestation,
 } from "@terminal3/t3n-sdk";
 import { T3nConnectionState, T3nEnvironment } from "./types";
 
@@ -48,22 +53,66 @@ export async function probeT3nEnclave(
   const nodeUrl = getT3nNodeUrl(env, customUrl);
   try {
     setEnvironment(env);
-    const [attestation, trustAnchor] = await Promise.all([
+    const [attestation, encapsKey, trustAnchor] = await Promise.all([
       fetchDkgAttestation(nodeUrl),
+      fetchMlKemPublicKey(nodeUrl).catch(() => undefined),
       resolveTrustAnchor(env).catch(() => ({ unsafe_trust_server: true as const })),
     ]);
 
     const peerCount = attestation?.peer_ids?.length ?? 0;
     const isUnsafe = "unsafe_trust_server" in trustAnchor;
+
+    if (!attestation) {
+      return {
+        connected: false,
+        environment: env,
+        nodeUrl,
+        attestationVerified: false,
+        peerCount: 0,
+        attestationSummary: "T3N node returned no DKG attestation; remaining on Local Vault.",
+        lastCheckedMs: Date.now(),
+      };
+    }
+
+    let attestationVerified = false;
+    let verifyDetail = "unattested (no pinned TrustAnchor manifest available)";
+
+    if (!isUnsafe && encapsKey) {
+      const sevSnpCollateral: Record<string, SevSnpCollateral> = {};
+      if (trustAnchor.sev_snp_product) {
+        for (const [peerId, quoteB64] of Object.entries(attestation.quotes)) {
+          const vendor = await detectQuoteVendor(quoteB64).catch(() => "unknown");
+          if (vendor === "sev-snp") {
+            sevSnpCollateral[peerId] = await fetchSevSnpCollateral(
+              quoteB64,
+              trustAnchor.sev_snp_product
+            );
+          }
+        }
+      }
+      const verified = await verifyDkgAttestation(
+        encapsKey,
+        attestation.attestation_msg,
+        attestation.peer_ids,
+        attestation.quotes,
+        trustAnchor,
+        Object.keys(sevSnpCollateral).length > 0 ? sevSnpCollateral : undefined
+      );
+      attestationVerified = verified.valid;
+      verifyDetail = verified.valid
+        ? `hardware quotes cryptographically verified (${verified.valid_count}/${verified.expected_count} peers)`
+        : `quote verification failed (${verified.error ?? "invalid quote"})`;
+    }
+
     return {
-      connected: Boolean(attestation),
+      connected: true,
       environment: env,
       nodeUrl,
-      attestationVerified: Boolean(attestation) && !isUnsafe,
+      attestationVerified,
       peerCount,
-      attestationSummary: attestation
-        ? `T3N DKG cluster online (${peerCount} TEE peers · TDX/SEV-SNP quotes fetched)`
-        : "T3N node returned no DKG attestation; using local confidential TEE sandbox",
+      attestationSummary: attestationVerified
+        ? `T3 Hardware TEE verified (${peerCount} peers · ${verifyDetail})`
+        : `T3N node reachable (${peerCount} peers · ${verifyDetail} — NOT verified TEE)`,
       lastCheckedMs: Date.now(),
     };
   } catch (err) {
@@ -119,13 +168,16 @@ export async function connectT3nWithPrivateKey(params: {
   };
 
   const isUnsafe = "unsafe_trust_server" in trustAnchor;
+  const attestationVerified = !isUnsafe;
   return {
     connected: true,
     environment: params.env,
     nodeUrl,
     did: did.value,
-    attestationVerified: !isUnsafe,
-    attestationSummary: `Established encrypted T3N TEE channel via ML-KEM + SIWE (${did.value})`,
+    attestationVerified,
+    attestationSummary: attestationVerified
+      ? `Established attested T3 Hardware TEE channel via ML-KEM + SIWE (${did.value})`
+      : `Connected to T3N via unsafe_trust_server (UNATTESTED — not verified hardware TEE) (${did.value})`,
     lastCheckedMs: Date.now(),
   };
 }
@@ -145,8 +197,8 @@ export async function verifyT3nAgentApiKey(params: {
     environment: params.env,
     nodeUrl,
     did: whoami.did,
-    attestationVerified: true,
-    attestationSummary: `T3N stateless Agent API Key verified (${whoami.did})`,
+    attestationVerified: false,
+    attestationSummary: `T3N stateless Agent API Key verified over HTTPS (unattested — no hardware quote checked) (${whoami.did})`,
     lastCheckedMs: Date.now(),
   };
 }
@@ -204,7 +256,7 @@ export function scrubResponseForAgent(
   for (const secret of knownPlaintextSecrets) {
     if (secret && secret.length >= 6 && scrubbed.includes(secret)) {
       const masked = maskKeyMaterial(secret);
-      scrubbed = scrubbed.split(secret).join(`[REDACTED_BY_TEE:${masked}]`);
+      scrubbed = scrubbed.split(secret).join(`[REDACTED_BY_VAULT:${masked}]`);
     }
   }
 

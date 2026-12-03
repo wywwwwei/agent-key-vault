@@ -16,7 +16,7 @@ import { scrubResponseForAgent, syncSecretToT3nOrgVault } from "./t3nAdapter";
 import {
   CredentialPolicy,
   EnclaveExecutionTrace,
-  EnclaveMode,
+  ExecutionMode,
   HttpMethod,
   SealedSecretRecord,
   ServiceKind,
@@ -58,7 +58,7 @@ export interface EnclaveHttpRequest {
   url: string;
   headers?: Record<string, string>;
   body?: string;
-  enclaveMode?: EnclaveMode;
+  executionMode?: ExecutionMode;
   /** Optional custom fetch (for testing or mocked/sandbox upstream) */
   fetchImpl?: typeof fetch;
   /** If true, uses sandboxResponder instead of sending a real network request */
@@ -135,7 +135,7 @@ export class EnclaveVault {
 
   /**
    * Returns ONLY redacted secret metadata (never ciphertext or plaintext),
-   * safe to render in UI or expose to an AI Planner.
+   * safe to render in UI or return to an AI Planner / MCP client.
    */
   async listSecrets(): Promise<RedactedSecretView[]> {
     const records = await this.loadRecords();
@@ -143,7 +143,7 @@ export class EnclaveVault {
   }
 
   /**
-   * Generates the prompt-safe descriptor array for the untrusted AI Planner:
+   * Generates the placeholder-only capability descriptor array for AI Agents:
    * exposes ONLY placeholder names, allowed hosts, and permission summary.
    */
   async getPlannerCapabilities(): Promise<
@@ -169,7 +169,7 @@ export class EnclaveVault {
 
   async addSecret(
     input: AddSecretInput,
-    enclaveMode: EnclaveMode = "local-tee"
+    executionMode: ExecutionMode = "local-vault"
   ): Promise<RedactedSecretView> {
     const secretTrimmed = input.secretValue.trim();
     if (!secretTrimmed) {
@@ -185,7 +185,7 @@ export class EnclaveVault {
     const last4 = secretTrimmed.slice(-4);
 
     let syncedToT3n = false;
-    if (enclaveMode === "t3n-live") {
+    if (executionMode === "t3-hardware-tee" || executionMode === "t3-remote-unattested") {
       const syncRes = await syncSecretToT3nOrgVault({
         secretName: placeholder.replace(/[{}]/g, ""),
         secretValue: secretTrimmed,
@@ -216,13 +216,13 @@ export class EnclaveVault {
     await this.saveRecords(records);
 
     await this.ledger.append({
-      enclaveMode,
+      executionMode,
       actor: "user:vault-owner",
       credentialId: record.id,
       credentialName: record.name,
       placeholder: record.placeholder,
       method: "VAULT_SEAL",
-      targetUrl: `tee://vault/${record.id}`,
+      targetUrl: `vault://local/${record.id}`,
       egressHost: policy.allowedHosts.join(",") || "none",
       verdict: "VAULT_MUTATION",
       policySummary: summarizePolicy(policy),
@@ -240,7 +240,7 @@ export class EnclaveVault {
   async updatePolicy(
     credentialId: string,
     policy: CredentialPolicy,
-    enclaveMode: EnclaveMode = "local-tee"
+    executionMode: ExecutionMode = "local-vault"
   ): Promise<RedactedSecretView> {
     const records = await this.loadRecords();
     const idx = records.findIndex((r) => r.id === credentialId);
@@ -257,13 +257,13 @@ export class EnclaveVault {
     await this.saveRecords(records);
 
     await this.ledger.append({
-      enclaveMode,
+      executionMode,
       actor: "user:vault-owner",
       credentialId: updated.id,
       credentialName: updated.name,
       placeholder: updated.placeholder,
       method: "POLICY_UPDATE",
-      targetUrl: `tee://vault/${updated.id}/policy`,
+      targetUrl: `vault://local/${updated.id}/policy`,
       egressHost: policy.allowedHosts.join(",") || "none",
       verdict: "VAULT_MUTATION",
       policySummary: summarizePolicy(policy),
@@ -280,7 +280,7 @@ export class EnclaveVault {
 
   async deleteSecret(
     credentialId: string,
-    enclaveMode: EnclaveMode = "local-tee"
+    executionMode: ExecutionMode = "local-vault"
   ): Promise<void> {
     const records = await this.loadRecords();
     const target = records.find((r) => r.id === credentialId);
@@ -288,13 +288,13 @@ export class EnclaveVault {
     await this.saveRecords(records.filter((r) => r.id !== credentialId));
 
     await this.ledger.append({
-      enclaveMode,
+      executionMode,
       actor: "user:vault-owner",
       credentialId: target.id,
       credentialName: target.name,
       placeholder: target.placeholder,
       method: "VAULT_REVOKE",
-      targetUrl: `tee://vault/${target.id}`,
+      targetUrl: `vault://local/${target.id}`,
       egressHost: "none",
       verdict: "VAULT_MUTATION",
       policySummary: "REVOKED",
@@ -306,16 +306,16 @@ export class EnclaveVault {
   }
 
   /**
-   * Core T3 TEE `http-with-placeholders` boundary:
-   * 1. Untrusted AI Planner passes placeholder (e.g. `Authorization: Bearer {{vault.github_pat}}`).
-   * 2. TEE Enclave evaluates Policy Guardrails (Read-Only/No-Delete, Egress Allowlist, Path Prefix, Rate Limit).
-   * 3. If DENIED -> never unseals secret, logs signed DENIED entry to immutable ledger.
-   * 4. If ALLOWED -> unseals AES-256-GCM secret inside Enclave memory, injects into outbound request,
+   * Policy-gated HTTP placeholder proxy:
+   * 1. AI Planner passes placeholder (e.g. `Authorization: Bearer {{vault.api_key}}`).
+   * 2. Policy Engine evaluates Read-Only/No-Delete, Egress Allowlist, Path Prefix, and Rate Limit.
+   * 3. If DENIED -> never unseals secret, logs signed DENIED entry to audit ledger.
+   * 4. If ALLOWED -> unseals AES-256-GCM secret inside the proxy call, injects into outbound request,
    *    executes HTTP call, scrubs any echoed secret from response, and appends signed ALLOWED entry.
    */
   async executeWithEnclaveProxy(req: EnclaveHttpRequest): Promise<EnclaveHttpResponse> {
     const startMs = Date.now();
-    const enclaveMode = req.enclaveMode ?? "local-tee";
+    const executionMode = req.executionMode ?? "local-vault";
     const records = await this.loadRecords();
     const record = records.find((r) => r.id === req.credentialId);
 
@@ -340,7 +340,7 @@ export class EnclaveVault {
 
     if (!evaluation.allowed) {
       const audit = await this.ledger.append({
-        enclaveMode,
+        executionMode,
         actor: req.actor,
         credentialId: record.id,
         credentialName: record.name,
@@ -370,7 +370,7 @@ export class EnclaveVault {
           bodyPreview: req.body ? req.body.slice(0, 200) : undefined,
         },
         enclaveVerdict: evaluation,
-        sanitizedOutputPreview: `[TEE BLOCKED 403] ${evaluation.reason}`,
+        sanitizedOutputPreview: `[POLICY BLOCKED 403] ${evaluation.reason}`,
         statusCode: 403,
         latencyMs: Date.now() - startMs,
         auditHash: audit.entryHash,
@@ -386,7 +386,7 @@ export class EnclaveVault {
       };
     }
 
-    // Allowed: unseal AES-GCM inside the Enclave execution boundary ONLY
+    // Allowed: unseal AES-GCM inside the proxy execution path ONLY
     const masterKey = await this.getMasterKey();
     const plaintextSecret = await unsealWithAesGcm(
       masterKey,
@@ -394,7 +394,7 @@ export class EnclaveVault {
       record.ivB64
     );
 
-    // Replace {{vault.*}} placeholders inside headers only inside Enclave
+    // Replace {{vault.*}} placeholders inside headers right before outbound fetch
     const injectedHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(plannerHeaders)) {
       injectedHeaders[k] = v.split(record.placeholder).join(plaintextSecret);
@@ -435,7 +435,7 @@ export class EnclaveVault {
     const sanitizedBody = scrubResponseForAgent(rawResponseBody, [plaintextSecret]);
 
     const audit = await this.ledger.append({
-      enclaveMode,
+      executionMode,
       actor: req.actor,
       credentialId: record.id,
       credentialName: record.name,
@@ -478,36 +478,5 @@ export class EnclaveVault {
       sanitizedBody,
       trace,
     };
-  }
-
-  /**
-   * Seeds safe demo credentials on first launch so the user can test GitHub Issue triage,
-   * Email summarization, and Prompt Injection / Delete blocking immediately.
-   */
-  async ensureDemoVaultSeeded(): Promise<boolean> {
-    const existing = await this.loadRecords();
-    if (existing.length > 0) return false;
-
-    await this.addSecret({
-      name: "GitHub Triage PAT (Demo)",
-      service: "github",
-      secretValue: "demo_ghp_T3EnclaveVaultDemoToken9876",
-      placeholder: "{{vault.github_pat}}",
-      headerName: "Authorization",
-      headerPrefix: "Bearer ",
-      policy: defaultPolicyForService("github"),
-    });
-
-    await this.addSecret({
-      name: "Gmail ReadOnly Token (Demo)",
-      service: "email",
-      secretValue: "demo_ya29_T3EnclaveMailReadOnly5432",
-      placeholder: "{{vault.gmail_token}}",
-      headerName: "Authorization",
-      headerPrefix: "Bearer ",
-      policy: defaultPolicyForService("email"),
-    });
-
-    return true;
   }
 }

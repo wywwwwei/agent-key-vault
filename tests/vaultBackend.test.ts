@@ -4,29 +4,61 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileKeyValueStore } from "../src/core/fileStore";
 import { createMemoryStore } from "../src/core/storage";
-import { VaultBackendRegistry } from "../src/core/vaultBackend";
+import {
+  T3CloudEnclaveBackend,
+  VaultBackendRegistry,
+} from "../src/core/vaultBackend";
 
 describe("VaultBackendRegistry & FileKeyValueStore", () => {
-  it("defaults to LocalVaultBackend and supports switching cleanly", async () => {
+  it("defaults to LocalVaultBackend with local-vault mode and never labels local mode as TEE", async () => {
     const registry = new VaultBackendRegistry(createMemoryStore());
-    expect(registry.getBackend().kind).toBe("local-vault");
-    expect(registry.getBackend().getStatus().connected).toBe(true);
+    const backend = registry.getBackend();
+    const status = backend.getStatus();
 
-    await registry.getBackend().addSecret({
+    expect(backend.kind).toBe("local-vault");
+    expect(status.executionMode).toBe("local-vault");
+    expect(status.hardwareTeeAttested).toBe(false);
+    expect(status.label).not.toContain("TEE");
+    expect(status.connected).toBe(true);
+
+    await backend.addSecret({
       name: "Service Key",
       service: "custom",
       secretValue: "secret_123456",
     });
 
-    const list = await registry.getBackend().listSecrets();
+    const list = await backend.listSecrets();
     expect(list.length).toBe(1);
 
     registry.switchToLocal();
     expect(registry.getBackend().kind).toBe("local-vault");
   });
 
+  it("labels T3N as TEE only when connected and attestationVerified=true", () => {
+    const store = createMemoryStore();
+    const unattested = new T3CloudEnclaveBackend(store, {
+      connected: true,
+      environment: "testnet",
+      nodeUrl: "https://cn-api.sg.testnet.t3n.terminal3.io",
+      attestationVerified: false,
+    });
+    expect(unattested.getStatus().executionMode).toBe("t3-remote-unattested");
+    expect(unattested.getStatus().hardwareTeeAttested).toBe(false);
+    expect(unattested.getStatus().label).toBe("T3 Remote (Unattested)");
+
+    const attested = new T3CloudEnclaveBackend(store, {
+      connected: true,
+      environment: "testnet",
+      nodeUrl: "https://cn-api.sg.testnet.t3n.terminal3.io",
+      attestationVerified: true,
+    });
+    expect(attested.getStatus().executionMode).toBe("t3-hardware-tee");
+    expect(attested.getStatus().hardwareTeeAttested).toBe(true);
+    expect(attested.getStatus().label).toContain("T3 TEE");
+  });
+
   it("persists secrets and audit logs via FileKeyValueStore", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3-vault-test-"));
+    const dir = mkdtempSync(join(tmpdir(), "agent-vault-test-"));
     try {
       const filePath = join(dir, "vault.json");
       const store1 = new FileKeyValueStore(filePath);
@@ -45,6 +77,7 @@ describe("VaultBackendRegistry & FileKeyValueStore", () => {
       expect(secrets.length).toBe(1);
       expect(secrets[0].last4).toBe("9988");
       expect(audit.length).toBe(1);
+      expect(audit[0].executionMode).toBe("local-vault");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

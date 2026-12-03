@@ -7,7 +7,7 @@ describe("AuditLedger", () => {
     const ledger = new AuditLedger(createMemoryStore());
 
     const e1 = await ledger.append({
-      enclaveMode: "local-tee",
+      executionMode: "local-vault",
       actor: "agent:triage",
       credentialId: "cred_1",
       credentialName: "GitHub PAT",
@@ -22,7 +22,7 @@ describe("AuditLedger", () => {
     });
 
     const e2 = await ledger.append({
-      enclaveMode: "local-tee",
+      executionMode: "local-vault",
       actor: "agent:triage",
       credentialId: "cred_1",
       credentialName: "GitHub PAT",
@@ -48,7 +48,7 @@ describe("AuditLedger", () => {
   it("detects tampering via simulateTamperDetection without mutating stored ledger", async () => {
     const ledger = new AuditLedger(createMemoryStore());
     await ledger.append({
-      enclaveMode: "local-tee",
+      executionMode: "local-vault",
       actor: "agent:triage",
       credentialId: "cred_1",
       credentialName: "GitHub PAT",

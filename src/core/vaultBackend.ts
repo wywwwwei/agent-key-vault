@@ -16,7 +16,7 @@ import {
 import {
   AuditEntry,
   CredentialPolicy,
-  EnclaveMode,
+  ExecutionMode,
   LedgerVerificationResult,
   ServiceKind,
   T3nConnectionState,
@@ -36,16 +36,18 @@ export interface PlannerCapability {
 
 export interface VaultBackendStatus {
   kind: VaultBackendKind;
+  executionMode: ExecutionMode;
   label: string;
   subtitle: string;
   connected: boolean;
+  hardwareTeeAttested: boolean;
   t3nState: T3nConnectionState;
 }
 
 /**
  * Abstract Vault Backend interface decoupling secret storage, policy execution,
- * and audit logging from the underlying provider (Local Encrypted Vault vs.
- * Terminal 3 Hardware TEE Enclave).
+ * and audit logging from the underlying provider (Local Software Vault vs.
+ * Terminal 3 Remote / Attested Hardware TEE).
  */
 export interface VaultBackend {
   readonly kind: VaultBackendKind;
@@ -55,7 +57,7 @@ export interface VaultBackend {
   addSecret(input: AddSecretInput): Promise<RedactedSecretView>;
   updatePolicy(credentialId: string, policy: CredentialPolicy): Promise<RedactedSecretView>;
   deleteSecret(credentialId: string): Promise<void>;
-  executeProxy(req: Omit<EnclaveHttpRequest, "enclaveMode">): Promise<EnclaveHttpResponse>;
+  executeProxy(req: Omit<EnclaveHttpRequest, "executionMode">): Promise<EnclaveHttpResponse>;
   getAuditEntries(): Promise<AuditEntry[]>;
   verifyAuditChain(): Promise<LedgerVerificationResult>;
   simulateTamperCheck(): Promise<{
@@ -84,27 +86,50 @@ class BaseVaultBackend implements VaultBackend {
     };
   }
 
-  protected enclaveMode(): EnclaveMode {
-    return this.kind === "t3-cloud" ? "t3n-live" : "local-tee";
+  protected executionMode(): ExecutionMode {
+    if (this.kind === "local-vault") {
+      return "local-vault";
+    }
+    return this.t3nState.connected && this.t3nState.attestationVerified
+      ? "t3-hardware-tee"
+      : "t3-remote-unattested";
   }
 
   getStatus(): VaultBackendStatus {
-    if (this.kind === "t3-cloud") {
+    const mode = this.executionMode();
+    if (mode === "t3-hardware-tee") {
       return {
         kind: "t3-cloud",
-        label: `T3 Cloud Enclave (${this.t3nState.environment})`,
+        executionMode: mode,
+        label: `T3 TEE (${this.t3nState.environment})`,
         subtitle: this.t3nState.did
-          ? `Hardware TEE active · ${this.t3nState.did}`
-          : this.t3nState.attestationSummary || "Connected to Terminal 3 TEE cluster",
+          ? `Attested Hardware TEE active · ${this.t3nState.did}`
+          : this.t3nState.attestationSummary || "Attested Terminal 3 Hardware TEE",
+        connected: true,
+        hardwareTeeAttested: true,
+        t3nState: this.t3nState,
+      };
+    }
+    if (mode === "t3-remote-unattested") {
+      return {
+        kind: "t3-cloud",
+        executionMode: mode,
+        label: `T3 Remote (Unattested)`,
+        subtitle:
+          this.t3nState.attestationSummary ||
+          "Connected to T3N node without verified hardware quote (NOT verified TEE)",
         connected: this.t3nState.connected,
+        hardwareTeeAttested: false,
         t3nState: this.t3nState,
       };
     }
     return {
       kind: "local-vault",
+      executionMode: "local-vault",
       label: "Local Vault",
-      subtitle: "Zero external dependencies · Local AES-256-GCM + ECDSA P-256",
+      subtitle: "Local software vault (AES-256-GCM + ECDSA P-256) · Not a hardware TEE",
       connected: true,
+      hardwareTeeAttested: false,
       t3nState: this.t3nState,
     };
   }
@@ -118,21 +143,21 @@ class BaseVaultBackend implements VaultBackend {
   }
 
   addSecret(input: AddSecretInput): Promise<RedactedSecretView> {
-    return this.vault.addSecret(input, this.enclaveMode());
+    return this.vault.addSecret(input, this.executionMode());
   }
 
   updatePolicy(credentialId: string, policy: CredentialPolicy): Promise<RedactedSecretView> {
-    return this.vault.updatePolicy(credentialId, policy, this.enclaveMode());
+    return this.vault.updatePolicy(credentialId, policy, this.executionMode());
   }
 
   deleteSecret(credentialId: string): Promise<void> {
-    return this.vault.deleteSecret(credentialId, this.enclaveMode());
+    return this.vault.deleteSecret(credentialId, this.executionMode());
   }
 
-  executeProxy(req: Omit<EnclaveHttpRequest, "enclaveMode">): Promise<EnclaveHttpResponse> {
+  executeProxy(req: Omit<EnclaveHttpRequest, "executionMode">): Promise<EnclaveHttpResponse> {
     return this.vault.executeWithEnclaveProxy({
       ...req,
-      enclaveMode: this.enclaveMode(),
+      executionMode: this.executionMode(),
     });
   }
 
@@ -170,7 +195,7 @@ export class T3CloudEnclaveBackend extends BaseVaultBackend {
 
 /**
  * Coordinates switching between the default Local Vault backend and the
- * external Terminal 3 (T3N) Cloud Enclave backend without changing callers.
+ * external Terminal 3 (T3N) backend without changing callers.
  */
 export class VaultBackendRegistry {
   private readonly store: KeyValueStore;

@@ -37,7 +37,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenBackendModal,
   onOpenMcpModal,
 }) => {
-  const isT3Cloud = backendStatus.kind === "t3-cloud" && backendStatus.connected;
+  const isAttestedTee = backendStatus.hardwareTeeAttested && backendStatus.connected;
+  const isT3Remote = backendStatus.kind === "t3-cloud" && backendStatus.connected;
 
   return (
     <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-30">
@@ -57,7 +58,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
             {!compact && (
               <p className="text-[11px] text-slate-400">
-                Zero-Plaintext AI Credential Vault · Domain &amp; Permission Guardrails · Tamper-Evident Audit Log
+                Placeholder-Based AI Credential Vault · Domain &amp; Method Guardrails · Hash-Chained Audit Log
               </p>
             )}
           </div>
@@ -88,20 +89,26 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenBackendModal}
             title={backendStatus.subtitle}
             className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${
-              isT3Cloud
+              isAttestedTee
                 ? "bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25"
+                : isT3Remote
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
                 : "bg-slate-900 border-slate-700 text-slate-200 hover:border-slate-500"
             }`}
           >
-            {isT3Cloud ? (
-              <Cloud className="w-3.5 h-3.5 text-sky-400" />
+            {isT3Remote ? (
+              <Cloud className={`w-3.5 h-3.5 ${isAttestedTee ? "text-sky-400" : "text-amber-400"}`} />
             ) : (
               <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
             )}
             <span className="font-medium">{backendStatus.label}</span>
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                isT3Cloud ? "bg-sky-400 animate-pulse" : "bg-emerald-400"
+                isAttestedTee
+                  ? "bg-sky-400 animate-pulse"
+                  : isT3Remote
+                  ? "bg-amber-400"
+                  : "bg-emerald-400"
               }`}
             />
           </button>

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Agent Key Vault · AI Credential & API Firewall",
   "version": "1.0.0",
-  "description": "Zero-plaintext AI credential vault with least-privilege egress guardrails, MCP support, and tamper-evident audit logs.",
+  "description": "Placeholder-based AI credential vault with least-privilege egress guardrails, MCP support, and hash-chained audit logs.",
   "permissions": ["storage", "activeTab", "sidePanel"],
   "host_permissions": [
     "https://*/*"

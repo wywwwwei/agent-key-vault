@@ -64,7 +64,7 @@ describe("EnclaveVault", () => {
     expect(res.trace.plannerPayload.headers.Authorization).toBe(`Bearer ${view.placeholder}`);
     // Response returned to AI has the echoed secret scrubbed
     expect(res.sanitizedBody).not.toContain(secret);
-    expect(res.sanitizedBody).toContain("REDACTED_BY_TEE");
+    expect(res.sanitizedBody).toContain("REDACTED_BY_VAULT");
 
     const auditVerify = await vault.ledger.verifyChain();
     expect(auditVerify.valid).toBe(true);

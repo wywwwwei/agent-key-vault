@@ -89,7 +89,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             Access &amp; Denial Audit Log
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Live SHA-256 hash-chained &amp; ECDSA-signed ledger of every Agent request and policy decision.
+            SHA-256 hash-chained &amp; ECDSA-signed log: detects corruption, truncation, and unsigned edits (anchor exported proofs externally against local key compromise).
           </p>
         </div>
 
@@ -150,9 +150,9 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
           <div>
             {verifyReport.valid ? (
               <span>
-                Ledger integrity verified! Recomputed and validated{" "}
-                <strong>{verifyReport.checkedCount}</strong> entries across the SHA-256 hash
-                chain and ECDSA P-256 signatures with zero tampering.
+                Chain verification passed for <strong>{verifyReport.checkedCount}</strong>{" "}
+                entries (SHA-256 links &amp; ECDSA P-256 signatures consistent). Compare head
+                hash against an external backup to detect full-chain local re-signing.
               </span>
             ) : (
               <span>{verifyReport.error}</span>
@@ -166,14 +166,14 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
             <div className="font-semibold">
-              Tamper Simulation (Non-Destructive Clone): Mutated Seq #{tamperReport.tamperedSeq}
+              Naive-Edit Detection Simulation (Non-Destructive Clone): Edited Seq #{tamperReport.tamperedSeq}
             </div>
             <div>
-              Verifier caught the modification immediately:{" "}
+              Verifier caught the unsigned edit:{" "}
               <code className="text-rose-300">
                 {tamperReport.verification.error}
               </code>{" "}
-              (your real stored ledger remains intact).
+              (your stored ledger was not modified).
             </div>
           </div>
         </div>

@@ -66,7 +66,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
       await onProbeT3n(env, customUrl);
       setFeedback({
         ok: true,
-        msg: "T3 Cloud Enclave probe completed. Check backend status above.",
+        msg: "Terminal 3 node probe completed. Review verified TEE vs. Unattested status above.",
       });
     } catch (err) {
       setFeedback({
@@ -88,7 +88,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
       setEthKey("");
       setFeedback({
         ok: true,
-        msg: "Connected to T3 Cloud Enclave via ML-KEM + SIWE.",
+        msg: "Connected to Terminal 3 via ML-KEM + SIWE. Check backend status badge for attestation state.",
       });
     } catch (err) {
       setFeedback({
@@ -110,7 +110,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
       setApiKey("");
       setFeedback({
         ok: true,
-        msg: "T3N Agent API Key verified and T3 Cloud Enclave active.",
+        msg: "T3N Agent API Key verified over HTTPS (Unattested mode — no hardware quote checked).",
       });
     } catch (err) {
       setFeedback({
@@ -131,7 +131,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
               Vault Backend Provider
             </h3>
             <p className="text-[11px] text-slate-400">
-              Storage &amp; execution is abstracted behind <code className="text-slate-300">VaultBackend</code>: use Local Vault by default or connect Terminal 3 Cloud TEE.
+              Storage &amp; execution is abstracted behind <code className="text-slate-300">VaultBackend</code>: Local Vault (software) by default, or Terminal 3 remote / attested hardware TEE.
             </p>
           </div>
           <button
@@ -167,30 +167,38 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
                 )}
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Keys stay encrypted locally (AES-256-GCM) with your Local MCP Server. Zero external dependencies.
+                Software AES-256-GCM vault paired with Local MCP Server. Zero external dependencies (not a hardware TEE).
               </p>
             </button>
 
             <div
               className={`rounded-xl p-3 border space-y-1 ${
                 status.kind === "t3-cloud"
-                  ? "bg-emerald-500/10 border-emerald-500/50"
+                  ? status.hardwareTeeAttested
+                    ? "bg-sky-500/10 border-sky-500/50"
+                    : "bg-amber-500/10 border-amber-500/50"
                   : "bg-slate-950 border-slate-800"
               }`}
             >
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
                   <Cloud className="w-3.5 h-3.5 text-sky-400" />
-                  T3 Cloud Enclave
+                  Terminal 3 (T3N)
                 </span>
                 {status.kind === "t3-cloud" && (
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
-                    ACTIVE
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                      status.hardwareTeeAttested
+                        ? "bg-sky-500/20 text-sky-300"
+                        : "bg-amber-500/20 text-amber-300"
+                    }`}
+                  >
+                    {status.hardwareTeeAttested ? "TEE ATTESTED" : "UNATTESTED"}
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                External hardware TEE hosted on Terminal 3 (<code className="text-slate-300">@terminal3/t3n-sdk</code>) with remote attestation &amp; team/cloud sharing.
+                External Terminal 3 backend (<code className="text-slate-300">@terminal3/t3n-sdk</code>). Labeled <strong className="text-slate-200">TEE</strong> only after hardware quote attestation verifies.
               </p>
             </div>
           </div>
@@ -278,7 +286,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
               <div className="space-y-2.5">
                 <p className="text-slate-400 leading-relaxed">
                   Fetches <code className="text-sky-300">fetchDkgAttestation</code> and{" "}
-                  <code className="text-sky-300">resolveTrustAnchor</code> to verify Intel TDX / AMD SEV-SNP quotes and switch to T3 Cloud Enclave if reachable.
+                  <code className="text-sky-300">resolveTrustAnchor</code> to verify Intel TDX / AMD SEV-SNP quotes before labeling the backend as TEE.
                 </p>
                 <button
                   type="button"
@@ -287,7 +295,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
                   className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400 disabled:opacity-50"
                 >
                   <Radio className="w-3.5 h-3.5" />
-                  {loading ? "Probing T3N cluster..." : "Probe & Switch to T3 Cloud Enclave"}
+                  {loading ? "Probing T3N cluster..." : "Probe T3N & Verify Hardware Attestation"}
                 </button>
               </div>
             )}
@@ -333,7 +341,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
                   className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400 disabled:opacity-50"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  {loading ? "Verifying..." : "Verify & Switch to T3 Cloud Enclave"}
+                  {loading ? "Verifying..." : "Verify & Connect T3N (Unattested HTTPS)"}
                 </button>
               </form>
             )}

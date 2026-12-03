@@ -144,7 +144,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
           <div className="flex items-center gap-2">
             <Lock className="w-4 h-4 text-emerald-400" />
             <h3 className="text-sm font-semibold text-slate-100">
-              Seal Credential into TEE Enclave Vault
+              Seal Credential into Vault
             </h3>
           </div>
           <button
@@ -189,7 +189,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                AI-Visible Placeholder (Zero-Plaintext)
+                AI-Visible Placeholder (Placeholder Only)
               </label>
               <div className="rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-1.5 text-xs font-mono text-emerald-400 truncate">
                 {previewPlaceholder}
@@ -245,7 +245,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
           <div className="rounded-lg bg-slate-950/80 border border-slate-800 p-3 space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-medium text-slate-200">
               <Shield className="w-3.5 h-3.5 text-emerald-400" />
-              Least-Privilege Agent Guardrails (Enclave Firewall)
+              Least-Privilege Agent Guardrails (Policy Firewall)
             </div>
 
             <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">

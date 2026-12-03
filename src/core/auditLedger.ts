@@ -11,7 +11,7 @@ import { KeyValueStore, unifiedStorage } from "./storage";
 import {
   AuditEntry,
   AuditVerdict,
-  EnclaveMode,
+  ExecutionMode,
   LedgerVerificationResult,
 } from "./types";
 
@@ -20,7 +20,7 @@ const LEDGER_STORAGE_KEY = "t3_vaultguard_audit_ledger_v1";
 const SIGNER_STORAGE_KEY = "t3_vaultguard_enclave_signer_v1";
 
 export interface AppendAuditParams {
-  enclaveMode: EnclaveMode;
+  executionMode: ExecutionMode;
   actor: string;
   credentialId: string;
   credentialName: string;
@@ -41,6 +41,13 @@ interface PersistedSigner {
   privateKeyJwk: JsonWebKey;
 }
 
+/**
+ * Append-only SHA-256 hash-chained & ECDSA P-256 signed audit log.
+ * Detects accidental corruption, truncation, and naive post-hoc edits.
+ * To detect full-chain re-signing by a local attacker with write access to
+ * SIGNER_STORAGE_KEY, verify against an externally saved proof / head hash
+ * or use an attested remote TEE signer.
+ */
 export class AuditLedger {
   private readonly store: KeyValueStore;
   private signerPromise: Promise<EnclaveSigningIdentity> | null = null;
@@ -63,7 +70,7 @@ export class AuditLedger {
               );
             }
           } catch {
-            // Re-generate fresh enclave identity if stored key is unreadable
+            // Re-generate fresh signing identity if stored key is unreadable
           }
         }
         const generated = await generateEnclaveSigningIdentity();
@@ -104,7 +111,7 @@ export class AuditLedger {
       seq,
       timestamp,
       timestampMs,
-      enclaveMode: params.enclaveMode,
+      executionMode: params.executionMode,
       actor: params.actor,
       credentialId: params.credentialId,
       credentialName: params.credentialName,
@@ -167,7 +174,7 @@ export class AuditLedger {
           seq: entry.seq,
           timestamp: entry.timestamp,
           timestampMs: entry.timestampMs,
-          enclaveMode: entry.enclaveMode,
+          executionMode: entry.executionMode,
           actor: entry.actor,
           credentialId: entry.credentialId,
           credentialName: entry.credentialName,
@@ -189,7 +196,7 @@ export class AuditLedger {
           valid: false,
           checkedCount: i,
           brokenAtSeq: entry.seq,
-          error: `Tampering detected (seq=${entry.seq}): SHA-256 content digest mismatch`,
+          error: `Modification detected (seq=${entry.seq}): SHA-256 content digest mismatch`,
         };
       }
 
@@ -204,7 +211,7 @@ export class AuditLedger {
           valid: false,
           checkedCount: i,
           brokenAtSeq: entry.seq,
-          error: `Invalid ECDSA signature (seq=${entry.seq}): Enclave signature verification failed`,
+          error: `Invalid ECDSA signature (seq=${entry.seq}): signature verification failed`,
         };
       }
 
@@ -215,8 +222,8 @@ export class AuditLedger {
   }
 
   /**
-   * Non-destructive tamper test: clones the ledger, mutates one entry,
-   * and proves that cryptographic verification catches the tampering immediately.
+   * Non-destructive integrity test: clones the ledger, edits one entry without
+   * re-signing the chain, and demonstrates detection of unsigned post-hoc edits.
    */
   async simulateTamperDetection(targetSeq?: number): Promise<{
     tamperedSeq: number;
@@ -229,7 +236,7 @@ export class AuditLedger {
         verification: {
           valid: false,
           checkedCount: 0,
-          error: "Audit ledger is empty. Execute a Vault or Agent action before simulating tampering.",
+          error: "Audit ledger is empty. Execute a Vault or policy action before testing edit detection.",
         },
       };
     }

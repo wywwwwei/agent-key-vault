@@ -1,22 +1,45 @@
 # Agent Key Vault
 
-English | [简体中文](./README.zh-CN.md)
+English | [简体中文](./README.zh-CN.md) | [Security Model](./SECURITY_MODEL.md)
 
-**Zero-plaintext AI Agent credential vault & API firewall.** Runs locally out of the box with a **Local Vault + MCP Server** (for Cursor, Claude Desktop, Antigravity, OpenClaw) and supports pluggable remote hardware TEE backends such as **Terminal 3 (`T3 Cloud Enclave`)**, plus a **Web Control Plane** and optional **Chrome MV3 Extension**.
+**A placeholder-based AI Agent credential vault & API policy firewall.** Runs locally by default with **Local Vault + Local MCP Server** (for Cursor, Claude Desktop, Antigravity, OpenClaw) and supports pluggable remote backends such as **Terminal 3** (labeled **TEE** only when hardware quote attestation is cryptographically verified), plus a **Web Control Plane** and optional **Chrome MV3 Extension**.
 
 ---
 
 ## Why Agent Key Vault?
 
-AI Agents need to interact with third-party APIs and internal services—but placing raw API keys, OAuth tokens, or PATs into an Agent's prompt, `.env`, or external platform exposes them to prompt injection, destructive `DELETE` operations, and secret exfiltration.
+AI Agents need to call third-party APIs and internal services—but placing raw API keys, OAuth tokens, or PATs into an Agent's prompt, `.env`, or external platform exposes them to prompt injection, unintended `DELETE` calls, and secret exfiltration to untrusted hosts.
 
-**Agent Key Vault** enforces strict isolation between AI planning and secret usage:
-1. **Control Plane UI (Credentials + Audit Log)**: Store keys, configure allowed domains (`Egress Allowlist`) and path prefixes, toggle `Read-Only (GET Only)` / `Hard-Block DELETE`, dry-run test rules in 1 click, and inspect every `ALLOWED` / `DENIED` attempt in real time.
-2. **Pluggable `VaultBackend` Abstraction**:
-   - **`Local Vault` (Default)**: Zero external dependencies. Seals secrets locally with **AES-256-GCM** and signs audit entries with **ECDSA P-256**, stored in `~/.agent-key-vault/vault.json` (shared between the Web Control Plane and Local MCP Server), `localStorage`, or `chrome.storage.local`.
-   - **`T3 Cloud Enclave` (External Hardware TEE)**: Powered by **`@terminal3/t3n-sdk`**, switches to a Terminal 3 hardware TEE cluster (`testnet` / `sandbox` / `production`) with DKG attestation probing (`fetchDkgAttestation`), ML-KEM + SIWE or Agent Key auth, and `SessionOrgDataClient` (`secretWrite`, `setAgentEgress`).
-3. **Local MCP Server**: Exposes `vault_list_capabilities`, `vault_http_request`, and `vault_audit_recent` over stdio JSON-RPC so external AI Agents only see `{{vault.*}}` placeholders and never touch raw secrets.
-4. **Tamper-Evident Audit Ledger**: Every vault mutation, allowed request, and blocked violation is chained via **SHA-256** (`prevHash → entryHash`) and signed with **ECDSA P-256**, featuring one-click chain verification, non-destructive tamper simulation, and exportable JSON proofs.
+**Agent Key Vault** separates AI planning from secret injection and policy enforcement:
+1. **Control Plane UI (Credentials + Audit Log)**: Store keys, configure allowed domains (`Egress Allowlist`) and path prefixes, toggle `Read-Only (GET Only)` / `Hard-Block DELETE`, dry-run test rules in 1 click, and inspect every `ALLOWED` / `DENIED` attempt.
+2. **No Plaintext in AI Context or MCP Tool Responses**:
+   - Secrets are sealed locally with **AES-256-GCM** (`local-vault`) or optionally synced to a remote Terminal 3 backend.
+   - AI Agents and MCP `vault_list_capabilities` receive **only** `{{vault.*}}` placeholders, `last4` character tails, and policy summaries—never raw secrets.
+   - `scrubResponseForAgent()` redacts exact secret matches and common token patterns from upstream HTTP responses before returning text to the Agent.
+3. **Pluggable `VaultBackend` Abstraction**:
+   - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, stored in `~/.agent-key-vault/vault.json`, `localStorage`, or `chrome.storage.local`. *Not a hardware TEE.*
+   - **`t3-remote-unattested` / `t3-hardware-tee` (Terminal 3 via `@terminal3/t3n-sdk`)**: Connects to a Terminal 3 node (`testnet` / `sandbox` / `production`). Labeled as **TEE** (`t3-hardware-tee`) **only** when a pinned `TrustAnchor` is present and hardware attestation verification (`verifyDkgAttestation` / attested `T3nClient.handshake()`) succeeds; otherwise labeled `T3 Remote (Unattested)`.
+4. **Hash-Chained & Signed Audit Log**: Every vault change, allowed request, and policy denial is appended to a **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256**. Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when verified against an externally stored head hash or attested remote TEE signer).
+
+---
+
+## Security Boundaries & Non-Goals
+
+For the full threat analysis, see **[SECURITY_MODEL.md](./SECURITY_MODEL.md)**.
+
+### In Scope (What Agent Key Vault Defends Against)
+- **Prompt Injection trying to leak credentials**: The AI Agent context holds only `{{vault.*}}` placeholders and `last4` masks; upstream responses are scrubbed before returning to the Agent.
+- **Agent directly reading raw credentials**: No UI view, API, or MCP tool returns raw secret values or ciphertext to the Agent.
+- **Agent sending authenticated requests to unauthorized hosts**: `evaluatePolicy()` verifies exact `URL.hostname` against `allowedHosts` before unsealing any secret.
+- **Agent executing `DELETE` or high-risk write requests**: `readOnly` (`GET`/`HEAD` only), `blockDelete`, `blockedPathPatterns` (`/delete`, `/settings`, `/keys`, `/hooks`, `/transfer`), and `allowedPathPrefixes` reject unauthorized requests (`403 DENIED`) before secret unsealing.
+
+### Non-Goals / Out of Scope (What It Does NOT Defend Against)
+- **Malicious process under the same OS user** (in `local-vault` mode): Same-UID processes can read `~/.agent-key-vault/vault.json`, browser storage, or process memory.
+- **Local `root` or Administrator attackers**: Privileged local attackers can inspect memory, read files, replace binaries, or intercept inputs. Hardware TEEs protect *remote* node memory from cloud operators, not a compromised *local* endpoint.
+- **Offline copy of the Vault file (`vault.json` / browser storage)**: In the current `local-vault` implementation, the AES-256-GCM key (`MASTER_KEY_STORAGE_KEY`) and ciphertext are stored in the same JSON store without passphrase KEK wrapping or OS Keychain sealing. Anyone obtaining an offline copy of `vault.json` can decrypt stored secrets.
+- **Malicious browser extensions**: Extensions with host/storage/debugging permissions can read page state or intercept `fetch`.
+- **Tampered local dependencies or build chain**: Compromised `npm` packages, bundler plugins, or modified `dist-mcp/server.mjs` run in the same trust boundary and can bypass policy checks.
+- **Standalone local audit anti-forgery without external anchoring**: Because `SIGNER_STORAGE_KEY` lives in the same local store in `local-vault` mode, a local attacker with write access could re-sign the entire chain unless you compare against an externally exported JSON proof / head hash.
 
 ---
 
@@ -30,13 +53,13 @@ flowchart LR
     A["External AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(holds {{vault.*}} placeholder only)"| MCP["Local MCP Server<br/>(dist-mcp/server.mjs)"]
     MCP --> VB
 
-    VB -->|"Default: Zero External Deps"| LV["Local Vault<br/>(AES-256-GCM + ECDSA P-256)"]
-    VB -->|"Optional External Provider"| T3["T3 Cloud Enclave<br/>(@terminal3/t3n-sdk Hardware TEE)"]
+    VB -->|"Default: local-vault (Software)"| LV["Local Vault<br/>(AES-256-GCM + ECDSA P-256)"]
+    VB -->|"Optional External Provider"| T3["Terminal 3 Backend<br/>(t3-hardware-tee if attested /<br/>t3-remote-unattested otherwise)"]
 
     LV --> FW{"Policy Firewall<br/>(Read-Only / No-Delete / Egress Allowlist)"}
     T3 --> FW
 
-    FW -- "Denied" --> LOG["Signed Audit Ledger (403 DENIED)"]
+    FW -- "Denied" --> LOG["Hash-Chained Audit Log (403 DENIED)"]
     FW -- "Allowed" --> API["Target HTTPS API"] -->|"Scrubbed Response"| A
     FW -- "Allowed" --> LOG
 ```
@@ -78,17 +101,17 @@ This outputs `dist-mcp/server.mjs`. Add it to your MCP client configuration (e.g
   }
 }
 ```
-> **Optional — Run MCP against T3 Cloud Enclave**: Pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env` to automatically authenticate the MCP Server with Terminal 3 on startup.
+> **Optional — Run MCP against Terminal 3**: Pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env` to authenticate the MCP Server with Terminal 3 on startup.
 
 #### MCP Tools Provided
-- `vault_list_capabilities`: Returns credential IDs, `{{vault.*}}` placeholders, allowed hosts, path prefixes, and policy summaries (zero plaintext).
+- `vault_list_capabilities`: Returns credential IDs, `{{vault.*}}` placeholders, allowed hosts, path prefixes, and policy summaries (no plaintext).
 - `vault_http_request`: Executes an outbound HTTPS request after enforcing Read-Only / No-Delete and Egress Allowlist checks, scrubs echoed secrets, and records a signed audit entry.
-- `vault_audit_recent`: Returns recent audit log entries plus SHA-256 / ECDSA ledger verification status.
+- `vault_audit_recent`: Returns recent audit log entries plus SHA-256 / ECDSA chain verification status.
 
-### 3. Switching Vault Backend (`Local Vault` ↔ `T3 Cloud Enclave`)
+### 3. Switching Vault Backend (`Local Vault` ↔ `Terminal 3`)
 Click the **Local Vault** button in the top-right header to open **Vault Backend Provider**:
-- **Local Vault (Default)**: Keeps everything encrypted locally with zero external network dependencies.
-- **T3 Cloud Enclave**: Select a Terminal 3 environment (`testnet` / `sandbox` / `production`) to probe DKG hardware attestation (`fetchDkgAttestation`), authenticate via ETH Key (ML-KEM + SIWE) or Agent API Key (`discoverWhoami`), and sync secrets/egress rules to T3N.
+- **Local Vault (Default)**: Software AES-256-GCM vault with zero external network dependencies.
+- **Terminal 3 (T3N)**: Select an environment (`testnet` / `sandbox` / `production`) to probe DKG attestation (`fetchDkgAttestation` + `verifyDkgAttestation`), authenticate via ETH Key (ML-KEM + SIWE) or Agent API Key (`discoverWhoami`). The backend is labeled **TEE** only when cryptographic quote verification against a pinned `TrustAnchor` succeeds.
 
 ### 4. Chrome MV3 Extension (Optional, for Browser Workflows)
 ```bash
@@ -104,7 +127,7 @@ npm run build:ext
 ## Testing & Building
 
 ```bash
-# Run all unit & integration tests (Policy Engine, Audit Ledger, Enclave Vault, Backend Registry, MCP Handler)
+# Run all unit & integration tests (Policy Engine, Audit Ledger, Vault Proxy, Backend Registry, MCP Handler)
 npm test
 
 # Build Web Control Plane (dist/), Chrome Extension (dist-extension/), and MCP Server (dist-mcp/)
@@ -116,6 +139,7 @@ npm run build:all
 ## Project Structure
 
 ```text
+├── SECURITY_MODEL.md               # Formal threat model, scope matrix, and cryptographic limits
 ├── contracts/vault-proxy/          # Reference T3N Wasmtime TEE contract (Rust + WIT)
 ├── public/manifest.json            # Chrome Extension Manifest V3 (general HTTPS gated by Egress Allowlist)
 ├── src/
@@ -124,10 +148,10 @@ npm run build:all
 │   │   ├── storage.ts              # Unified storage (Chrome storage / Local file bridge / localStorage)
 │   │   ├── fileStore.ts            # Node file store (~/.agent-key-vault/vault.json)
 │   │   ├── policyEngine.ts         # Read-Only, Hard-Block DELETE, Egress Allowlist, path prefix, rate limit
-│   │   ├── auditLedger.ts          # Hash-chained & signed audit ledger + tamper simulation
-│   │   ├── t3nAdapter.ts           # @terminal3/t3n-sdk client & response scrubbing
-│   │   ├── enclaveVault.ts         # Core EnclaveVault & http-with-placeholders proxy
-│   │   └── vaultBackend.ts         # VaultBackend abstraction (LocalVaultBackend & T3CloudEnclaveBackend)
+│   │   ├── auditLedger.ts          # Hash-chained & signed audit ledger + edit-detection simulation
+│   │   ├── t3nAdapter.ts           # @terminal3/t3n-sdk client, quote verification & response scrubbing
+│   │   ├── enclaveVault.ts         # Core Secret Vault & placeholder HTTP proxy
+│   │   └── vaultBackend.ts         # VaultBackend abstraction (local-vault / t3-remote-unattested / t3-hardware-tee)
 │   ├── mcp/
 │   │   ├── handler.ts              # MCP JSON-RPC 2.0 tool router
 │   │   └── server.ts               # Stdio MCP Server entrypoint
