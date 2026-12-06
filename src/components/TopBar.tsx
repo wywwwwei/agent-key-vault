@@ -156,21 +156,21 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Compact mode tab bar (Chrome Extension or mobile) */}
-      {compact && lockStatus.initialized && !lockStatus.locked && (
-        <div className="max-w-7xl mx-auto px-3 pb-2 flex items-center gap-1.5">
+      {/* Primary Page Tab Bar: Credentials & Domain Policies vs Access & Denial Audit Log */}
+      {lockStatus.initialized && !lockStatus.locked && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 pb-2.5 pt-0.5 flex items-center gap-2 border-t border-slate-900/80">
           <button
             type="button"
             onClick={() => onSelectTab("vault")}
-            className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md font-medium transition-colors ${
+            className={`inline-flex items-center gap-2 text-sm px-3.5 py-2 rounded-lg font-medium transition-colors ${
               activeTab === "vault"
-                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/35"
                 : "text-slate-400 hover:text-slate-200 hover:bg-slate-900 border border-transparent"
             }`}
           >
-            <KeyRound className="w-3.5 h-3.5" />
-            Vault &amp; Policies
-            <span className="text-[10px] font-mono px-1.5 rounded-full bg-slate-800 text-slate-300">
+            <KeyRound className="w-4 h-4" />
+            <span>{compact ? "Vault & Policies" : "Credentials & Domain Policies"}</span>
+            <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
               {secretCount}
             </span>
           </button>
@@ -178,20 +178,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => onSelectTab("audit")}
-            className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md font-medium transition-colors ${
+            className={`inline-flex items-center gap-2 text-sm px-3.5 py-2 rounded-lg font-medium transition-colors ${
               activeTab === "audit"
-                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/35"
                 : "text-slate-400 hover:text-slate-200 hover:bg-slate-900 border border-transparent"
             }`}
           >
-            <FileCheck2 className="w-3.5 h-3.5" />
-            Audit Log
-            <span className="text-[10px] font-mono px-1.5 rounded-full bg-slate-800 text-slate-300">
+            <FileCheck2 className="w-4 h-4" />
+            <span>{compact ? "Audit Log" : "Access & Denial Audit Log"}</span>
+            <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
               {auditCount}
             </span>
             {deniedCount > 0 && (
-              <span className="text-[10px] font-mono px-1.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                {deniedCount}
+              <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                {deniedCount} blocked
               </span>
             )}
           </button>

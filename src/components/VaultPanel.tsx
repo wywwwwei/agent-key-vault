@@ -119,14 +119,14 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
   };
 
   return (
-    <section className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-            <Lock className="w-4 h-4 text-emerald-400" />
+          <h2 className="text-base sm:text-lg font-semibold text-slate-100 flex items-center gap-2">
+            <Lock className="w-5 h-5 text-emerald-400" />
             Credentials &amp; Domain Policies
           </h2>
-          <p className="text-[11px] text-slate-400 mt-0.5">
+          <p className="text-xs sm:text-sm text-slate-400 mt-1">
             Secrets are sealed with AES-256-GCM. Agents see placeholders only and must satisfy your host &amp; method rules.
           </p>
         </div>
@@ -134,22 +134,22 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
         <button
           type="button"
           onClick={onAddClick}
-          className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors shrink-0"
+          className="inline-flex items-center gap-1.5 text-sm font-semibold px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors shrink-0"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-4 h-4" />
           Add Secret
         </button>
       </div>
 
       {secrets.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center space-y-2">
-          <KeyRound className="w-6 h-6 text-slate-500 mx-auto" />
-          <p className="text-xs text-slate-400">
+        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center space-y-3">
+          <KeyRound className="w-8 h-8 text-slate-500 mx-auto" />
+          <p className="text-sm text-slate-400 max-w-md mx-auto">
             Your vault is empty. Click &ldquo;Add Secret&rdquo; to seal any API Key, OAuth Token, or service credential.
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {secrets.map((secret) => {
             const badge = SERVICE_BADGE[secret.service];
             const isBusy = busyId === secret.id;
@@ -157,7 +157,7 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
             return (
               <div
                 key={secret.id}
-                className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5 space-y-3 transition-colors hover:border-slate-700"
+                className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3.5 transition-colors hover:border-slate-700"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1 min-w-0">

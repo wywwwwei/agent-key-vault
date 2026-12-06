@@ -81,11 +81,11 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
   };
 
   return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-            <FileCheck2 className="w-4 h-4 text-emerald-400" />
+          <h2 className="text-base sm:text-lg font-semibold text-slate-100 flex items-center gap-2">
+            <FileCheck2 className="w-5 h-5 text-emerald-400" />
             Access &amp; Denial Audit Log
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">

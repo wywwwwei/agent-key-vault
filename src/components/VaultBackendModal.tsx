@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Cloud,
@@ -47,9 +47,14 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
   onConnectEth,
   onConnectApiKey,
 }) => {
-  const [selectedPanel, setSelectedPanel] = useState<VaultBackendKind>(
-    status.kind === "local-vault" ? "remote-proxy" : status.kind
-  );
+  const [selectedPanel, setSelectedPanel] = useState<VaultBackendKind>(status.kind);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedPanel(status.kind);
+      setFeedback(null);
+    }
+  }, [open, status.kind]);
 
   // Self-Hosted Isolated Proxy state
   const [proxyUrl, setProxyUrl] = useState(
@@ -197,10 +202,15 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <button
               type="button"
-              onClick={handleSelectLocal}
+              onClick={() => {
+                setSelectedPanel("local-vault");
+                setFeedback(null);
+              }}
               className={`text-left rounded-xl p-3 border transition-colors space-y-1 ${
                 status.kind === "local-vault"
                   ? "bg-emerald-500/10 border-emerald-500/50"
+                  : selectedPanel === "local-vault"
+                  ? "bg-slate-950 border-emerald-500/35"
                   : "bg-slate-950 border-slate-800 hover:border-slate-700"
               }`}
             >
@@ -282,6 +292,50 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
               </p>
             </button>
           </div>
+
+          {/* Panel: Local Vault */}
+          {selectedPanel === "local-vault" && (
+            <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-100 text-sm">
+                  Local Vault (Default Software Vault)
+                </span>
+                {status.kind === "local-vault" && (
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    CURRENTLY ACTIVE
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-slate-300">
+                <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2.5 space-y-1">
+                  <div className="text-[11px] text-slate-400">Storage &amp; Key Protection</div>
+                  <div>
+                    Envelope-encrypted <code className="text-emerald-300">~/.agent-key-vault/vault.json</code> (AES-256-GCM DEK wrapped by OS Keychain or Argon2id/scrypt).
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2.5 space-y-1">
+                  <div className="text-[11px] text-slate-400">Recommended Companion</div>
+                  <div>
+                    Local stdio MCP (<code className="text-emerald-300">npm run build:mcp</code>) with Fail-Closed DNS &amp; IP Pinning.
+                  </div>
+                </div>
+              </div>
+              {status.kind !== "local-vault" ? (
+                <button
+                  type="button"
+                  onClick={handleSelectLocal}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400"
+                >
+                  <HardDrive className="w-4 h-4" />
+                  Switch Back to Local Vault
+                </button>
+              ) : (
+                <p className="text-[11px] text-slate-400">
+                  Zero external dependencies. To isolate keys from the Agent&apos;s OS user or host, switch to <strong>Isolated Proxy</strong> or <strong>Terminal 3</strong> above.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Panel: Self-Hosted Isolated Proxy */}
           {selectedPanel === "remote-proxy" && (

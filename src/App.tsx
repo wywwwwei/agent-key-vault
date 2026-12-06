@@ -69,9 +69,9 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
         onLockVault={handleLock}
       />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-5 py-4">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         {vaultError && (
-          <div className="mb-4 rounded-xl bg-rose-500/10 border border-rose-500/40 px-4 py-3 text-xs text-rose-200">
+          <div className="mb-5 rounded-xl bg-rose-500/10 border border-rose-500/40 px-4 py-3 text-sm text-rose-200">
             <strong>Vault Error:</strong> {vaultError}
           </div>
         )}
@@ -82,26 +82,6 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
             onInitialize={initializeVault}
             onUnlock={unlockVault}
           />
-        ) : !compact ? (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div className="lg:col-span-5">
-              <VaultPanel
-                secrets={secrets}
-                onAddClick={() => setAddModalOpen(true)}
-                onUpdatePolicy={updatePolicy}
-                onDeleteSecret={deleteSecret}
-                onTestSecret={(s) => setTestingSecret(s)}
-              />
-            </div>
-            <div className="lg:col-span-7">
-              <AuditLogPanel
-                entries={auditEntries}
-                onRefresh={refreshState}
-                onVerifyChain={() => registry.getBackend().verifyAuditChain()}
-                onSimulateTamper={() => registry.getBackend().simulateTamperCheck()}
-              />
-            </div>
-          </div>
         ) : activeTab === "vault" ? (
           <VaultPanel
             secrets={secrets}
