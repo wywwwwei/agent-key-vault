@@ -199,28 +199,26 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
 
         <div className="p-4 space-y-4 max-h-[84vh] overflow-y-auto text-xs">
           {/* 3-Tier Provider Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <button
               type="button"
               onClick={() => {
                 setSelectedPanel("local-vault");
                 setFeedback(null);
               }}
-              className={`text-left rounded-xl p-3 border transition-colors space-y-1 ${
-                status.kind === "local-vault"
-                  ? "bg-emerald-500/10 border-emerald-500/50"
-                  : selectedPanel === "local-vault"
-                  ? "bg-slate-950 border-emerald-500/35"
-                  : "bg-slate-950 border-slate-800 hover:border-slate-700"
+              className={`text-left rounded-xl p-3.5 border transition-all space-y-1.5 ${
+                selectedPanel === "local-vault"
+                  ? "bg-emerald-500/15 border-emerald-400 ring-2 ring-emerald-500/30"
+                  : "bg-slate-950/90 border-slate-800 hover:border-slate-600 opacity-80 hover:opacity-100"
               }`}
             >
               <div className="flex items-center justify-between gap-1">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
-                  <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+                  <HardDrive className="w-4 h-4 text-emerald-400" />
                   Local Vault
                 </span>
                 {status.kind === "local-vault" && (
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/40">
                     ACTIVE
                   </span>
                 )}
@@ -232,22 +230,23 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
 
             <button
               type="button"
-              onClick={() => setSelectedPanel("remote-proxy")}
-              className={`text-left rounded-xl p-3 border transition-colors space-y-1 ${
-                status.kind === "remote-proxy"
-                  ? "bg-violet-500/10 border-violet-500/50"
-                  : selectedPanel === "remote-proxy"
-                  ? "bg-slate-950 border-violet-500/30"
-                  : "bg-slate-950 border-slate-800 hover:border-slate-700"
+              onClick={() => {
+                setSelectedPanel("remote-proxy");
+                setFeedback(null);
+              }}
+              className={`text-left rounded-xl p-3.5 border transition-all space-y-1.5 ${
+                selectedPanel === "remote-proxy"
+                  ? "bg-violet-500/15 border-violet-400 ring-2 ring-violet-500/30"
+                  : "bg-slate-950/90 border-slate-800 hover:border-slate-600 opacity-80 hover:opacity-100"
               }`}
             >
               <div className="flex items-center justify-between gap-1">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
-                  <Server className="w-3.5 h-3.5 text-violet-400" />
+                  <Server className="w-4 h-4 text-violet-400" />
                   Isolated Proxy
                 </span>
                 {status.kind === "remote-proxy" && (
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300">
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-300 border border-violet-500/40">
                     ACTIVE
                   </span>
                 )}
@@ -259,28 +258,27 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
 
             <button
               type="button"
-              onClick={() => setSelectedPanel("t3-cloud")}
-              className={`text-left rounded-xl p-3 border transition-colors space-y-1 ${
-                status.kind === "t3-cloud"
-                  ? status.hardwareTeeAttested
-                    ? "bg-sky-500/10 border-sky-500/50"
-                    : "bg-amber-500/10 border-amber-500/50"
-                  : selectedPanel === "t3-cloud"
-                  ? "bg-slate-950 border-sky-500/30"
-                  : "bg-slate-950 border-slate-800 hover:border-slate-700"
+              onClick={() => {
+                setSelectedPanel("t3-cloud");
+                setFeedback(null);
+              }}
+              className={`text-left rounded-xl p-3.5 border transition-all space-y-1.5 ${
+                selectedPanel === "t3-cloud"
+                  ? "bg-sky-500/15 border-sky-400 ring-2 ring-sky-500/30"
+                  : "bg-slate-950/90 border-slate-800 hover:border-slate-600 opacity-80 hover:opacity-100"
               }`}
             >
               <div className="flex items-center justify-between gap-1">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
-                  <Cloud className="w-3.5 h-3.5 text-sky-400" />
+                  <Cloud className="w-4 h-4 text-sky-400" />
                   Terminal 3
                 </span>
                 {status.kind === "t3-cloud" && (
                   <span
-                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
                       status.hardwareTeeAttested
-                        ? "bg-sky-500/20 text-sky-300"
-                        : "bg-amber-500/20 text-amber-300"
+                        ? "bg-sky-500/25 text-sky-300 border-sky-500/40"
+                        : "bg-amber-500/25 text-amber-300 border-amber-500/40"
                     }`}
                   >
                     {status.hardwareTeeAttested ? "TEE" : "UNATTESTED"}
