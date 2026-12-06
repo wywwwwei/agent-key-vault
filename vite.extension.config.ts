@@ -22,5 +22,8 @@ export default defineConfig({
   },
   optimizeDeps: {
     exclude: ["@terminal3/t3n-sdk"],
+    esbuildOptions: {
+      target: "esnext",
+    },
   },
 });
