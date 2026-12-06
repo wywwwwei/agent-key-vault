@@ -68,14 +68,32 @@ flowchart LR
 
 ## Usage Guide
 
+### Quick Start: Which Commands Should You Run?
+
+First-time setup (run once):
+```bash
+git clone https://github.com/wywwwwei/agent-key-vault.git
+cd agent-key-vault
+npm install
+```
+
+Then pick the scenario you need:
+
+| Scenario | Commands to Run | What It Does |
+| :--- | :--- | :--- |
+| **1. Local Control Plane + Cursor/Claude MCP** *(Most Common)* | `npm run build:mcp`<br/>`npm run dev` | Builds `dist-mcp/server.mjs` for your IDE MCP config, and starts the Web UI (`http://127.0.0.1:5173`) sharing `~/.agent-key-vault/vault.json`. |
+| **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP proxy daemon (`dist-daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
+| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation from terminal. |
+| **4. Chrome MV3 Extension** *(Optional)* | `npm run build:ext` | Builds `dist-extension/` to load unpacked in `chrome://extensions`. |
+| **5. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, Vitest suite, secret/SAST scans, and builds all 4 targets. |
+
+---
+
 ### Prerequisites
 - Node.js `>= 20` and `npm`
 
 ### 1. Local Web Control Plane (Recommended with Local MCP)
 ```bash
-git clone https://github.com/wywwwwei/agent-key-vault.git
-cd agent-key-vault
-npm install
 npm run dev
 ```
 - Opens the 2-pane Control Plane (**Credentials & Domain Policies** + **Access & Denial Audit Log**), guarded by a **Lock / Unlock Gate**:
@@ -84,7 +102,7 @@ npm run dev
 - When started via `npm run dev` (or `npm run preview`), a built-in Vite local bridge (`/__vault_store` and `/__vault_keychain`) automatically persists the encrypted envelope to `~/.agent-key-vault/vault.json`—the exact same store used by the Local MCP Server—and refreshes the Audit Log live every 2.5s.
 - Click **Add Secret** to store any API key or token, customize **Allowed Hosts** and **Allowed Path Prefixes**, and use **Test Rule** on any credential card to dry-run `GET` / `DELETE` / exfiltration requests.
 
-### 2. Vault CLI (`lock`, `unlock`, `passwd`, `rotate-dek`)
+### 3. Vault CLI (`lock`, `unlock`, `passwd`, `rotate-dek`)
 Build and run the Vault CLI (`dist-cli/vault.mjs`):
 ```bash
 npm run build:cli
@@ -122,12 +140,13 @@ This outputs `dist-mcp/server.mjs`. Add it to your MCP client configuration (e.g
 - `vault_http_request`: Executes an outbound HTTPS request after enforcing Read-Only / No-Delete and Egress Allowlist checks, scrubs echoed secrets, and records a signed audit entry.
 - `vault_audit_recent`: Returns recent audit log entries plus SHA-256 / ECDSA chain verification status.
 
-### 3. Switching Vault Backend (`Local Vault` ↔ `Terminal 3`)
-Click the **Local Vault** button in the top-right header to open **Vault Backend Provider**:
+### 4. Switching Vault Backend (`Local Vault` ↔ `Isolated Proxy` ↔ `Terminal 3`)
+Click the backend button in the top-right header to open **Vault Backend Provider**:
 - **Local Vault (Default)**: Software AES-256-GCM vault with zero external network dependencies.
+- **Self-Hosted Isolated Proxy**: Run `npm run daemon` (or `Dockerfile`) on localhost, LAN, or a cloud server (e.g. Aliyun ECS), then enter the URL + Bearer Token (`Admin` for control plane, `Agent` for execution-only). For MCP against a remote daemon, set `AGENT_VAULT_REMOTE_URL` and `AGENT_VAULT_REMOTE_TOKEN`.
 - **Terminal 3 (T3N)**: Select an environment (`testnet` / `sandbox` / `production`) to probe DKG attestation (`fetchDkgAttestation` + `verifyDkgAttestation`), authenticate via ETH Key (ML-KEM + SIWE) or Agent API Key (`discoverWhoami`). The backend is labeled **TEE** only when cryptographic quote verification against a pinned `TrustAnchor` succeeds.
 
-### 4. Chrome MV3 Extension (Optional, for Browser Workflows)
+### 5. Chrome MV3 Extension (Optional, for Browser Workflows)
 ```bash
 npm run build:ext
 ```

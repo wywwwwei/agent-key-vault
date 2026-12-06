@@ -68,14 +68,32 @@ flowchart LR
 
 ## 使用方式
 
+### 速查表：不同场景分别运行哪几条指令？
+
+首次拉取项目后执行一次安装：
+```bash
+git clone https://github.com/wywwwwei/agent-key-vault.git
+cd agent-key-vault
+npm install
+```
+
+之后按你的实际使用场景选择对应指令即可：
+
+| 使用场景 | 需要运行的指令 | 说明 |
+| :--- | :--- | :--- |
+| **1. 本地开发 / 个人使用（Web 面板 + Cursor/Claude MCP）** *(最常用)* | `npm run build:mcp`<br/>`npm run dev` | 构建 `dist-mcp/server.mjs` 配到 IDE 的 MCP 配置，并启动本地 Web 面板（共享 `~/.agent-key-vault/vault.json`）。 |
+| **2. 独立隔离代理服务（本地 Docker / 局域网 / 阿里云）** | `npm run daemon`<br/>*(或用 `Dockerfile` 容器部署)* | 启动独立 HTTP 隔离代理守护进程（`dist-daemon/server.mjs`，端口 `8787`），自带 Admin / Agent 双角色 Token。 |
+| **3. 命令行密钥运维（锁/解锁/改密/轮换 DEK）** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | 通过 CLI 管理本地保险箱状态、主密码与 DEK 轮换。 |
+| **4. Chrome MV3 浏览器扩展** *(可选)* | `npm run build:ext` | 构建 `dist-extension/`，在 `chrome://extensions` 加载。 |
+| **5. 跑测试、安全扫描与全量构建** | `npm run security:check`<br/>`npm run build:all` | 执行 TypeScript 校验、Vitest 测试、Secret/SAST 扫描及全部产物打包。 |
+
+---
+
 ### 环境要求
 - Node.js `>= 20` 与 `npm`
 
 ### 1. 启动本地 Web 控制面板（配合本地 MCP 使用）
 ```bash
-git clone https://github.com/wywwwwei/agent-key-vault.git
-cd agent-key-vault
-npm install
 npm run dev
 ```
 - 打开双栏极简控制面板（受 **锁定 / 解锁门禁** 保护）：左侧 **Credentials & Domain Policies（凭证与域名策略）**，右侧 **Access & Denial Audit Log（放行与拦截审计日志）**。
@@ -84,7 +102,7 @@ npm run dev
 - 通过 `npm run dev`（或 `npm run preview`）启动时，内置 Vite 本地桥接插件（`/__vault_store` 与 `/__vault_keychain`）会自动读写 `~/.agent-key-vault/vault.json`——与本地 MCP Server 共享同一份数据，并每 2.5 秒自动刷新审计日志。
 - 点击 **Add Secret** 添加任意 API Key / Token，配置 **Allowed Hosts** 与 **Allowed Path Prefixes**，点击卡片上的 **Test Rule** 可用 `Dry-Run Mode` 一键验证 `GET` / `DELETE` / 恶意域名外发拦截效果。
 
-### 2. Vault CLI（`lock`、`unlock`、`passwd`、`rotate-dek`）
+### 3. Vault CLI（`lock`、`unlock`、`passwd`、`rotate-dek`）
 构建并运行 Vault CLI（`dist-cli/vault.mjs`）：
 ```bash
 npm run build:cli
@@ -122,12 +140,13 @@ npm run build:mcp
 - `vault_http_request`：经策略防火墙校验后代发 HTTPS 请求，清洗响应中可能回显的密钥并追加签名审计记录。
 - `vault_audit_recent`：查询最近操作日志并校验 SHA-256 + ECDSA 链一致性。
 
-### 3. 切换 Vault Backend（`Local Vault` ↔ `Terminal 3`）
-点击顶部右侧的 **Local Vault** 按钮打开 **Vault Backend Provider** 面板：
+### 4. 切换 Vault Backend（`Local Vault` ↔ `Isolated Proxy` ↔ `Terminal 3`）
+点击顶部右侧后端按钮打开 **Vault Backend Provider**：
 - **Local Vault（默认）**：本地软件 AES-256-GCM 保管，零外部依赖（非硬件 TEE）。
+- **Self-Hosted Isolated Proxy（隔离代理守护进程）**：在本地 Docker、局域网主机或阿里云等云服务器上运行 `npm run daemon`（或使用仓库根目录 [Dockerfile](Dockerfile)），然后在面板填入地址与 Bearer Token 即可一键切换；若让本地 MCP 连接远端守护进程，在 MCP 的 `env` 中配置 `AGENT_VAULT_REMOTE_URL` 与 `AGENT_VAULT_REMOTE_TOKEN`。
 - **Terminal 3 (T3N)**：选择环境（`testnet` / `sandbox` / `production`），探测并验证硬件证明（`fetchDkgAttestation` + `verifyDkgAttestation`），或通过 ETH Key（ML-KEM + SIWE）/ Agent API Key（`discoverWhoami`）连接。仅当硬件 Quote 对受信 `TrustAnchor` 验签通过时才显示为 **TEE**。
 
-### 4. Chrome MV3 扩展（可选，适合浏览器工作流）
+### 5. Chrome MV3 扩展（可选，适合浏览器工作流）
 ```bash
 npm run build:ext
 ```
