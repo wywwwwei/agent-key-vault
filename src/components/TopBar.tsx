@@ -53,22 +53,22 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-30">
-      <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-            <ShieldCheck className="w-4 h-4" />
+      <div className="max-w-[1600px] mx-auto px-5 sm:px-10 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+            <ShieldCheck className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-sm tracking-tight text-slate-100">
+            <div className="flex items-center gap-2.5">
+              <span className="font-semibold text-base sm:text-lg tracking-tight text-slate-100">
                 Agent Key Vault
               </span>
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
                 {compact ? "EXT MV3" : "CONTROL PLANE"}
               </span>
             </div>
             {!compact && (
-              <p className="text-[11px] text-slate-400">
+              <p className="text-xs sm:text-sm text-slate-400">
                 Placeholder-Based AI Credential Vault · Domain &amp; Method Guardrails · Hash-Chained Audit Log
               </p>
             )}
@@ -158,7 +158,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Primary Page Tab Bar: Credentials & Domain Policies vs Access & Denial Audit Log */}
       {lockStatus.initialized && !lockStatus.locked && (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 pb-2.5 pt-0.5 flex items-center gap-2 border-t border-slate-900/80">
+        <div className="max-w-[1600px] mx-auto px-5 sm:px-10 pb-3 pt-1 flex items-center gap-2.5 border-t border-slate-900/80">
           <button
             type="button"
             onClick={() => onSelectTab("vault")}

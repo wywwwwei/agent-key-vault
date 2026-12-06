@@ -69,7 +69,11 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
         onLockVault={handleLock}
       />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+      <main
+        className={`flex-1 max-w-[1600px] w-full mx-auto px-5 sm:px-10 py-6 ${
+          !isUnlocked ? "flex flex-col justify-center" : ""
+        }`}
+      >
         {vaultError && (
           <div className="mb-5 rounded-xl bg-rose-500/10 border border-rose-500/40 px-4 py-3 text-sm text-rose-200">
             <strong>Vault Error:</strong> {vaultError}
