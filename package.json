@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Privacy-safe AI Credential & API Vault Workbench (Web + Chrome Extension) powered by Terminal 3 TEE Enclave",
+  "description": "Placeholder-based AI Agent credential vault & policy firewall with local envelope encryption, self-hosted isolated proxy, MCP server, and optional TEE backends.",
   "scripts": {
     "dev": "vite",
     "build": "node ./node_modules/typescript/lib/tsc.js --noEmit && vite build",
