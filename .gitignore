@@ -3,5 +3,6 @@ dist
 dist-extension
 dist-mcp
 dist-cli
+dist-daemon
 .DS_Store
 *.log

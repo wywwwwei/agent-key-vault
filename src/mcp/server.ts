@@ -27,29 +27,51 @@ async function main() {
     rateLimitStore,
   });
 
-  const backend = registry.getBackend();
-  try {
-    const lockStatus = await backend.getLockStatus();
-    if (lockStatus.initialized) {
-      if (lockStatus.kdfAlgorithm === "os-keychain") {
-        await backend.unlockVault();
-        console.error(`[agent-key-vault-mcp] Unlocked via system keychain (${vaultPath})`);
-      } else if (process.env.AGENT_VAULT_PASSWORD) {
-        await backend.unlockVault(process.env.AGENT_VAULT_PASSWORD);
-        console.error(`[agent-key-vault-mcp] Unlocked via AGENT_VAULT_PASSWORD (${vaultPath})`);
-      } else {
-        console.error(
-          `[agent-key-vault-mcp] Vault is locked (${vaultPath}). Supply AGENT_VAULT_PASSWORD or use os-keychain mode.`
-        );
-      }
-    } else {
-      console.error(`[agent-key-vault-mcp] Vault not yet initialized (${vaultPath}).`);
+  const remoteUrl = process.env.AGENT_VAULT_REMOTE_URL;
+  const remoteToken = process.env.AGENT_VAULT_REMOTE_TOKEN;
+
+  if (remoteUrl && remoteToken) {
+    try {
+      const state = await registry.connectRemoteProxy({
+        baseUrl: remoteUrl,
+        token: remoteToken,
+        label: process.env.AGENT_VAULT_REMOTE_LABEL,
+      });
+      console.error(
+        `[agent-key-vault-mcp] Connected to Remote Isolated Proxy (${state.baseUrl}, role=${state.role ?? "unknown"})`
+      );
+    } catch (err) {
+      console.error(
+        `[agent-key-vault-mcp] Remote Isolated Proxy connection failed:`,
+        err instanceof Error ? err.message : err
+      );
+      process.exit(1);
     }
-  } catch (err) {
-    console.error(
-      `[agent-key-vault-mcp] Startup unlock failed:`,
-      err instanceof Error ? err.message : err
-    );
+  } else {
+    const backend = registry.getBackend();
+    try {
+      const lockStatus = await backend.getLockStatus();
+      if (lockStatus.initialized) {
+        if (lockStatus.kdfAlgorithm === "os-keychain") {
+          await backend.unlockVault();
+          console.error(`[agent-key-vault-mcp] Unlocked via system keychain (${vaultPath})`);
+        } else if (process.env.AGENT_VAULT_PASSWORD) {
+          await backend.unlockVault(process.env.AGENT_VAULT_PASSWORD);
+          console.error(`[agent-key-vault-mcp] Unlocked via AGENT_VAULT_PASSWORD (${vaultPath})`);
+        } else {
+          console.error(
+            `[agent-key-vault-mcp] Vault is locked (${vaultPath}). Supply AGENT_VAULT_PASSWORD or use os-keychain mode.`
+          );
+        }
+      } else {
+        console.error(`[agent-key-vault-mcp] Vault not yet initialized (${vaultPath}).`);
+      }
+    } catch (err) {
+      console.error(
+        `[agent-key-vault-mcp] Startup unlock failed:`,
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 
   // Optional: connect automatically to Terminal 3 if env vars are supplied

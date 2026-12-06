@@ -6,6 +6,7 @@ import {
   HardDrive,
   KeyRound,
   Lock,
+  Server,
   Settings,
   ShieldCheck,
   Terminal,
@@ -48,6 +49,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const isAttestedTee = backendStatus.hardwareTeeAttested && backendStatus.connected;
   const isT3Remote = backendStatus.kind === "t3-cloud" && backendStatus.connected;
+  const isRemoteProxy = backendStatus.kind === "remote-proxy" && backendStatus.connected;
 
   return (
     <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-30">
@@ -124,6 +126,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${
               isAttestedTee
                 ? "bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25"
+                : isRemoteProxy
+                ? "bg-violet-500/15 border-violet-500/40 text-violet-300 hover:bg-violet-500/25"
                 : isT3Remote
                 ? "bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
                 : "bg-slate-900 border-slate-700 text-slate-200 hover:border-slate-500"
@@ -131,6 +135,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             {isT3Remote ? (
               <Cloud className={`w-3.5 h-3.5 ${isAttestedTee ? "text-sky-400" : "text-amber-400"}`} />
+            ) : isRemoteProxy ? (
+              <Server className="w-3.5 h-3.5 text-violet-400" />
             ) : (
               <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
             )}
@@ -139,6 +145,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               className={`w-1.5 h-1.5 rounded-full ${
                 isAttestedTee
                   ? "bg-sky-400 animate-pulse"
+                  : isRemoteProxy
+                  ? "bg-violet-400"
                   : isT3Remote
                   ? "bg-amber-400"
                   : "bg-emerald-400"

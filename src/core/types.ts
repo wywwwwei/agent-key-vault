@@ -6,6 +6,7 @@ export type T3nEnvironment = "sandbox" | "testnet" | "production";
 
 export type ExecutionMode =
   | "local-vault"
+  | "remote-isolated-proxy"
   | "t3-remote-unattested"
   | "t3-hardware-tee";
 
@@ -257,6 +258,15 @@ export interface T3nConnectionState {
   attestationVerified: boolean;
   attestationSummary?: string;
   peerCount?: number;
+  lastCheckedMs?: number;
+  error?: string;
+}
+
+export interface RemoteProxyConnectionState {
+  connected: boolean;
+  baseUrl: string;
+  role?: "admin" | "agent";
+  label?: string;
   lastCheckedMs?: number;
   error?: string;
 }

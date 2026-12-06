@@ -7,6 +7,11 @@ import {
   RedactedSecretView,
   VaultInitOptions,
 } from "./enclaveVault";
+import {
+  probeRemoteIsolatedProxy,
+  RemoteIsolatedProxyBackend,
+  RemoteProxyConnectParams,
+} from "./remoteProxyBackend";
 import { KeyValueStore, unifiedStorage } from "./storage";
 import {
   connectT3nWithPrivateKey,
@@ -23,13 +28,14 @@ import {
   CredentialPolicy,
   ExecutionMode,
   LedgerVerificationResult,
+  RemoteProxyConnectionState,
   ServiceKind,
   T3nConnectionState,
   T3nEnvironment,
   VaultLockStatus,
 } from "./types";
 
-export type VaultBackendKind = "local-vault" | "t3-cloud";
+export type VaultBackendKind = "local-vault" | "remote-proxy" | "t3-cloud";
 
 export interface PlannerCapability {
   id: string;
@@ -47,6 +53,7 @@ export interface VaultBackendStatus {
   subtitle: string;
   connected: boolean;
   hardwareTeeAttested: boolean;
+  remoteState?: RemoteProxyConnectionState;
   t3nState: T3nConnectionState;
 }
 
@@ -292,6 +299,20 @@ export class VaultBackendRegistry {
     disconnectT3nSession();
     this.activeBackend = new LocalVaultBackend(this.sharedVault);
     return this.activeBackend;
+  }
+
+  async probeRemoteProxy(params: RemoteProxyConnectParams): Promise<RemoteProxyConnectionState> {
+    return probeRemoteIsolatedProxy(params);
+  }
+
+  async connectRemoteProxy(params: RemoteProxyConnectParams): Promise<RemoteProxyConnectionState> {
+    const state = await probeRemoteIsolatedProxy(params);
+    if (!state.connected) {
+      throw new Error(state.error || `Failed to connect to remote isolated proxy at ${params.baseUrl}`);
+    }
+    disconnectT3nSession();
+    this.activeBackend = new RemoteIsolatedProxyBackend(params, state);
+    return state;
   }
 
   async probeT3n(env: T3nEnvironment, customUrl?: string): Promise<T3nConnectionState> {

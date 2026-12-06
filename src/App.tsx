@@ -163,6 +163,10 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
           registry.switchToLocal();
           void refreshState();
         }}
+        onConnectRemoteProxy={async (params) => {
+          await registry.connectRemoteProxy(params);
+          await refreshState();
+        }}
         onProbeT3n={async (env, customUrl) => {
           await registry.probeT3n(env, customUrl);
           await refreshState();
