@@ -25,6 +25,21 @@ import {
   evaluatePolicy,
   summarizePolicy,
 } from "./policyEngine";
+import {
+  DEFAULT_MAX_REDIRECTS,
+  DEFAULT_MAX_REQUEST_BODY_BYTES,
+  DEFAULT_MAX_RESPONSE_BODY_BYTES,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  DnsLookupResult,
+  DnsResolver,
+  getUtf8ByteLength,
+  PinnedFetch,
+  PinnedFetchRequestInit,
+  readResponseTextWithLimit,
+  resolveAndValidateDns,
+  ResponseTooLargeError,
+  stripCrossOriginAuthHeaders,
+} from "./ssrfGuard";
 import { KeyValueStore, unifiedStorage, VAULT_ENVELOPE_STORAGE_KEY } from "./storage";
 import { scrubResponseForAgent, syncSecretToT3nOrgVault } from "./t3nAdapter";
 import {
@@ -82,6 +97,12 @@ export interface EnclaveHttpRequest {
   body?: string;
   executionMode?: ExecutionMode;
   fetchImpl?: typeof fetch;
+  dnsResolver?: DnsResolver;
+  timeoutMs?: number;
+  maxRequestBodyBytes?: number;
+  maxResponseBodyBytes?: number;
+  maxRedirects?: number;
+  followRedirects?: boolean;
   dryRun?: boolean;
   sandboxResponder?: (req: {
     method: HttpMethod;
@@ -105,6 +126,8 @@ export interface EnclaveVaultOptions {
   argon2idParams?: Argon2idParams;
   scryptParams?: ScryptParams;
   onLockChange?: (locked: boolean) => void;
+  dnsResolver?: DnsResolver;
+  pinnedFetch?: PinnedFetch;
 }
 
 export interface VaultInitOptions {
@@ -159,6 +182,8 @@ export class EnclaveVault {
   private readonly argon2idParams: Argon2idParams;
   private readonly scryptParams: ScryptParams;
   private readonly onLockChange?: (locked: boolean) => void;
+  private readonly dnsResolver?: DnsResolver;
+  private readonly pinnedFetch?: PinnedFetch;
   readonly ledger: AuditLedger;
 
   private dekKey: CryptoKey | null = null;
@@ -174,6 +199,8 @@ export class EnclaveVault {
     this.argon2idParams = options.argon2idParams ?? DEFAULT_ARGON2ID_PARAMS;
     this.scryptParams = options.scryptParams ?? DEFAULT_SCRYPT_PARAMS;
     this.onLockChange = options.onLockChange;
+    this.dnsResolver = options.dnsResolver;
+    this.pinnedFetch = options.pinnedFetch;
 
     const adapter: AuditLedgerAdapter = {
       getEntries: async () => {
@@ -872,9 +899,10 @@ export class EnclaveVault {
   /**
    * Policy-gated HTTP placeholder proxy:
    * 1. Requires the Vault to be unlocked (`dekKey` present in memory).
-   * 2. Evaluates policy guardrails BEFORE unsealing any secret.
-   * 3. If ALLOWED -> unseals secret with DEK, substitutes placeholder, executes HTTP request,
-   *    scrubs response, and appends signed audit entry.
+   * 2. Enforces max request body size, policy guardrails, SSRF IP/host checks, and DNS fail-closed BEFORE unsealing any secret.
+   * 3. If ALLOWED -> unseals secret with DEK, substitutes placeholder, executes HTTP request with `redirect: "manual"`,
+   *    validates every redirect hop (protocol, host, path, DNS/IP, no HTTPS->HTTP downgrade, cross-origin auth header stripping),
+   *    enforces timeout & max response body size, scrubs response, and appends signed audit entry.
    */
   async executeWithEnclaveProxy(req: EnclaveHttpRequest): Promise<EnclaveHttpResponse> {
     const dekKey = this.requireUnlockedDek();
@@ -892,33 +920,30 @@ export class EnclaveVault {
       [record.headerName]: `${record.headerPrefix}${record.placeholder}`,
     };
 
-    const evaluation = evaluatePolicy(
-      record.id,
-      record.policy,
-      req.method,
-      req.url,
-      startMs
-    );
-
     const policySummary = summarizePolicy(record.policy);
 
-    if (!evaluation.allowed) {
+    const recordDenied = async (
+      statusCode: number,
+      verdictEval: ReturnType<typeof evaluatePolicy>,
+      targetUrl: string
+    ): Promise<EnclaveHttpResponse> => {
+      const reason = verdictEval.reason ?? "Blocked by Vault Policy";
       const audit = await this.ledger.append({
         executionMode,
         actor: req.actor,
         credentialId: record.id,
         credentialName: record.name,
         placeholder: record.placeholder,
-        method: req.method,
-        targetUrl: req.url,
-        egressHost: evaluation.host,
+        method: verdictEval.method,
+        targetUrl,
+        egressHost: verdictEval.host,
         verdict: "DENIED",
-        statusCode: 403,
-        denyReason: evaluation.reason,
+        statusCode,
+        denyReason: reason,
         policySummary,
         requestPayloadForDigest: {
-          method: req.method,
-          url: req.url,
+          method: verdictEval.method,
+          url: targetUrl,
           headers: plannerHeaders,
         },
       });
@@ -933,9 +958,9 @@ export class EnclaveVault {
           headers: plannerHeaders,
           bodyPreview: req.body ? req.body.slice(0, 200) : undefined,
         },
-        enclaveVerdict: evaluation,
-        sanitizedOutputPreview: `[POLICY BLOCKED 403] ${evaluation.reason}`,
-        statusCode: 403,
+        enclaveVerdict: verdictEval,
+        sanitizedOutputPreview: `[POLICY BLOCKED ${statusCode}] ${reason}`,
+        statusCode,
         latencyMs: Date.now() - startMs,
         auditHash: audit.entryHash,
         auditSeq: audit.seq,
@@ -943,11 +968,69 @@ export class EnclaveVault {
 
       return {
         allowed: false,
-        statusCode: 403,
+        statusCode,
         sanitizedBody: "",
-        denyReason: evaluation.reason,
+        denyReason: reason,
         trace,
       };
+    };
+
+    const maxRequestBodyBytes = req.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
+    if (req.body && getUtf8ByteLength(req.body) > maxRequestBodyBytes) {
+      let host = "invalid";
+      let path = "/";
+      try {
+        const u = new URL(req.url);
+        host = u.hostname.toLowerCase();
+        path = u.pathname;
+      } catch {
+        // ignore URL parse failure here
+      }
+      return recordDenied(
+        413,
+        {
+          allowed: false,
+          ruleMatched: "REQUEST_BODY_TOO_LARGE",
+          reason: `Request body exceeds maximum allowed size of ${maxRequestBodyBytes} bytes`,
+          method: req.method,
+          host,
+          path,
+        },
+        req.url
+      );
+    }
+
+    const evaluation = evaluatePolicy(
+      record.id,
+      record.policy,
+      req.method,
+      req.url,
+      startMs
+    );
+
+    if (!evaluation.allowed) {
+      return recordDenied(403, evaluation, req.url);
+    }
+
+    const activeDnsResolver = req.dnsResolver ?? this.dnsResolver;
+    let currentPinnedAddress: DnsLookupResult | undefined;
+    if (activeDnsResolver) {
+      const dnsCheck = await resolveAndValidateDns(evaluation.host, activeDnsResolver);
+      if (!dnsCheck.ok) {
+        return recordDenied(
+          403,
+          {
+            allowed: false,
+            ruleMatched: dnsCheck.ruleMatched,
+            reason: dnsCheck.reason,
+            method: evaluation.method,
+            host: evaluation.host,
+            path: evaluation.path,
+          },
+          req.url
+        );
+      }
+      currentPinnedAddress = dnsCheck.pinnedAddress;
     }
 
     // Allowed: unseal AES-GCM inside the proxy execution path ONLY
@@ -965,6 +1048,11 @@ export class EnclaveVault {
       injectedHeaders[k] = v.split(record.placeholder).join(plaintextSecret);
     }
 
+    const timeoutMs = req.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const maxResponseBodyBytes = req.maxResponseBodyBytes ?? DEFAULT_MAX_RESPONSE_BODY_BYTES;
+    const maxRedirects = req.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+    const followRedirects = req.followRedirects ?? false;
+
     let statusCode = 200;
     let rawResponseBody = "";
     let simulatedUpstream = false;
@@ -981,14 +1069,245 @@ export class EnclaveVault {
         statusCode = sim.status;
         rawResponseBody = sim.body;
       } else {
-        const fetchFn = req.fetchImpl ?? globalThis.fetch;
-        const resp = await fetchFn(req.url, {
-          method: req.method,
-          headers: injectedHeaders,
-          body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined,
-        });
-        statusCode = resp.status;
-        rawResponseBody = await resp.text();
+        const fetchFn: PinnedFetch =
+          req.fetchImpl ?? this.pinnedFetch ?? (globalThis.fetch as PinnedFetch);
+
+        let currentUrl = new URL(req.url);
+        let currentMethod: HttpMethod = req.method;
+        let currentBody: string | undefined =
+          currentMethod !== "GET" && currentMethod !== "HEAD" ? req.body : undefined;
+        let currentHeaders: Record<string, string> = { ...injectedHeaders };
+        let redirectCount = 0;
+
+        while (true) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => {
+            const timeoutErr = new Error(`Request timed out after ${timeoutMs}ms`);
+            timeoutErr.name = "TimeoutError";
+            controller.abort(timeoutErr);
+          }, timeoutMs);
+
+          let resp: Response;
+          try {
+            const fetchInit: PinnedFetchRequestInit = {
+              method: currentMethod,
+              headers: currentHeaders,
+              body: currentMethod !== "GET" && currentMethod !== "HEAD" ? currentBody : undefined,
+              redirect: "manual",
+              signal: controller.signal,
+              pinnedAddress: currentPinnedAddress,
+              timeoutMs,
+              maxResponseBodyBytes,
+            };
+            resp = await fetchFn(currentUrl.toString(), fetchInit);
+          } catch (err) {
+            clearTimeout(timer);
+            const isTimeout =
+              controller.signal.aborted ||
+              (err instanceof Error &&
+                (err.name === "TimeoutError" ||
+                  err.name === "AbortError" ||
+                  err.message.toLowerCase().includes("timed out")));
+            if (isTimeout) {
+              return recordDenied(
+                504,
+                {
+                  allowed: false,
+                  ruleMatched: "REQUEST_TIMEOUT",
+                  reason: `Upstream request timed out after ${timeoutMs}ms`,
+                  method: currentMethod,
+                  host: currentUrl.hostname.toLowerCase(),
+                  path: currentUrl.pathname,
+                },
+                currentUrl.toString()
+              );
+            }
+            if (err instanceof ResponseTooLargeError) {
+              return recordDenied(
+                502,
+                {
+                  allowed: false,
+                  ruleMatched: "RESPONSE_BODY_TOO_LARGE",
+                  reason: err.message,
+                  method: currentMethod,
+                  host: currentUrl.hostname.toLowerCase(),
+                  path: currentUrl.pathname,
+                },
+                currentUrl.toString()
+              );
+            }
+            throw err;
+          } finally {
+            clearTimeout(timer);
+          }
+
+          const isRedirect =
+            resp.status === 301 ||
+            resp.status === 302 ||
+            resp.status === 303 ||
+            resp.status === 307 ||
+            resp.status === 308;
+
+          if (isRedirect) {
+            const location = resp.headers.get("location");
+            try {
+              await resp.body?.cancel();
+            } catch {
+              // ignore cancel error
+            }
+
+            if (!followRedirects) {
+              return recordDenied(
+                403,
+                {
+                  allowed: false,
+                  ruleMatched: "REDIRECT_DISABLED",
+                  reason: `Automatic redirects are disabled (received ${resp.status}${location ? ` -> ${location}` : ""})`,
+                  method: currentMethod,
+                  host: currentUrl.hostname.toLowerCase(),
+                  path: currentUrl.pathname,
+                },
+                currentUrl.toString()
+              );
+            }
+
+            if (!location) {
+              statusCode = resp.status;
+              rawResponseBody = "";
+              break;
+            }
+
+            redirectCount += 1;
+            if (redirectCount > maxRedirects) {
+              return recordDenied(
+                403,
+                {
+                  allowed: false,
+                  ruleMatched: "MAX_REDIRECTS_EXCEEDED",
+                  reason: `Redirect limit exceeded (max ${maxRedirects} hops)`,
+                  method: currentMethod,
+                  host: currentUrl.hostname.toLowerCase(),
+                  path: currentUrl.pathname,
+                },
+                currentUrl.toString()
+              );
+            }
+
+            let nextUrl: URL;
+            try {
+              nextUrl = new URL(location, currentUrl);
+            } catch {
+              return recordDenied(
+                403,
+                {
+                  allowed: false,
+                  ruleMatched: "INVALID_REDIRECT_URL",
+                  reason: `Invalid redirect Location "${location}"`,
+                  method: currentMethod,
+                  host: currentUrl.hostname.toLowerCase(),
+                  path: currentUrl.pathname,
+                },
+                currentUrl.toString()
+              );
+            }
+
+            if (currentUrl.protocol === "https:" && nextUrl.protocol !== "https:") {
+              return recordDenied(
+                403,
+                {
+                  allowed: false,
+                  ruleMatched: "HTTPS_DOWNGRADE_BLOCKED",
+                  reason: `HTTPS downgrade blocked on redirect (${currentUrl.protocol} -> ${nextUrl.protocol})`,
+                  method: currentMethod,
+                  host: nextUrl.hostname.toLowerCase(),
+                  path: nextUrl.pathname,
+                },
+                nextUrl.toString()
+              );
+            }
+
+            const nextMethod: HttpMethod =
+              resp.status === 301 || resp.status === 302 || resp.status === 303
+                ? currentMethod === "HEAD"
+                  ? "HEAD"
+                  : "GET"
+                : currentMethod;
+            const nextBody =
+              nextMethod === "GET" || nextMethod === "HEAD" ? undefined : currentBody;
+
+            const hopEval = evaluatePolicy(
+              record.id,
+              record.policy,
+              nextMethod,
+              nextUrl.toString(),
+              Date.now(),
+              { skipRateLimit: true }
+            );
+            if (!hopEval.allowed) {
+              return recordDenied(
+                403,
+                {
+                  ...hopEval,
+                  reason: `Redirect blocked (${hopEval.ruleMatched}): ${hopEval.reason}`,
+                },
+                nextUrl.toString()
+              );
+            }
+
+            if (activeDnsResolver) {
+              const hopDns = await resolveAndValidateDns(
+                nextUrl.hostname.toLowerCase(),
+                activeDnsResolver
+              );
+              if (!hopDns.ok) {
+                return recordDenied(
+                  403,
+                  {
+                    allowed: false,
+                    ruleMatched: hopDns.ruleMatched,
+                    reason: `Redirect ${hopDns.reason}`,
+                    method: nextMethod,
+                    host: nextUrl.hostname.toLowerCase(),
+                    path: nextUrl.pathname,
+                  },
+                  nextUrl.toString()
+                );
+              }
+              currentPinnedAddress = hopDns.pinnedAddress;
+            }
+
+            if (nextUrl.origin !== currentUrl.origin) {
+              currentHeaders = stripCrossOriginAuthHeaders(currentHeaders, record.headerName);
+            }
+
+            currentUrl = nextUrl;
+            currentMethod = nextMethod;
+            currentBody = nextBody;
+            continue;
+          }
+
+          statusCode = resp.status;
+          try {
+            rawResponseBody = await readResponseTextWithLimit(resp, maxResponseBodyBytes);
+          } catch (err) {
+            if (err instanceof ResponseTooLargeError) {
+              return recordDenied(
+                502,
+                {
+                  allowed: false,
+                  ruleMatched: "RESPONSE_BODY_TOO_LARGE",
+                  reason: err.message,
+                  method: currentMethod,
+                  host: currentUrl.hostname.toLowerCase(),
+                  path: currentUrl.pathname,
+                },
+                currentUrl.toString()
+              );
+            }
+            throw err;
+          }
+          break;
+        }
       }
     } catch (err) {
       statusCode = 502;

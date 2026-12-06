@@ -1,3 +1,4 @@
+import { checkHostnameSsrf } from "./ssrfGuard";
 import {
   CredentialPolicy,
   HttpMethod,
@@ -120,12 +121,19 @@ export function clearRateLimitWindow(credentialId?: string): void {
   }
 }
 
+export interface EvaluatePolicyOptions {
+  skipRateLimit?: boolean;
+  /** Only for explicit local dev/test opt-in; never overrides cloud metadata */
+  allowPrivateNetwork?: boolean;
+}
+
 export function evaluatePolicy(
   credentialId: string,
   policy: CredentialPolicy,
   methodInput: HttpMethod,
   targetUrl: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  options: EvaluatePolicyOptions = {}
 ): PolicyEvaluationResult {
   const method = methodInput.toUpperCase() as HttpMethod;
 
@@ -146,7 +154,30 @@ export function evaluatePolicy(
   const host = parsed.hostname.toLowerCase();
   const path = parsed.pathname;
 
-  if (parsed.protocol !== "https:" && host !== "localhost" && host !== "127.0.0.1") {
+  if (parsed.username || parsed.password) {
+    return {
+      allowed: false,
+      reason: "Embedded URL credentials (userinfo) are rejected by Policy Engine",
+      ruleMatched: "URL_USERINFO_BLOCKED",
+      method,
+      host,
+      path,
+    };
+  }
+
+  const ssrfHostCheck = checkHostnameSsrf(host);
+  if (!ssrfHostCheck.allowed && (ssrfHostCheck.unconditional || !options.allowPrivateNetwork)) {
+    return {
+      allowed: false,
+      reason: ssrfHostCheck.reason ?? `SSRF Blocked: Target host "${host}" is denied`,
+      ruleMatched: ssrfHostCheck.ruleMatched ?? "SSRF_BLOCKED_HOST",
+      method,
+      host,
+      path,
+    };
+  }
+
+  if (parsed.protocol !== "https:") {
     return {
       allowed: false,
       reason: `Plaintext transport (${parsed.protocol}) rejected to prevent credential exposure`,
@@ -274,19 +305,21 @@ export function evaluatePolicy(
     }
   }
 
-  const timestamps = (rateWindowMap.get(credentialId) ?? []).filter((t) => nowMs - t < 60_000);
-  if (timestamps.length >= policy.rateLimitPerMinute) {
-    return {
-      allowed: false,
-      reason: `Rate Limit Exceeded: Over ${policy.rateLimitPerMinute} proxy calls/min`,
-      ruleMatched: "RATE_LIMIT",
-      method,
-      host,
-      path,
-    };
+  if (!options.skipRateLimit) {
+    const timestamps = (rateWindowMap.get(credentialId) ?? []).filter((t) => nowMs - t < 60_000);
+    if (timestamps.length >= policy.rateLimitPerMinute) {
+      return {
+        allowed: false,
+        reason: `Rate Limit Exceeded: Over ${policy.rateLimitPerMinute} proxy calls/min`,
+        ruleMatched: "RATE_LIMIT",
+        method,
+        host,
+        path,
+      };
+    }
+    timestamps.push(nowMs);
+    rateWindowMap.set(credentialId, timestamps);
   }
-  timestamps.push(nowMs);
-  rateWindowMap.set(credentialId, timestamps);
 
   return {
     allowed: true,

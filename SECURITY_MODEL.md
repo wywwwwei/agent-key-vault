@@ -29,7 +29,9 @@ Instead of blanket "zero plaintext" or "unbreakable" claims, Agent Key Vault pro
 
 2. **Policy Firewall Enforcement Before Secret Injection**
    - `evaluatePolicy()` (`src/core/policyEngine.ts`) runs **before** any secret is unsealed:
-     - **HTTPS Required**: Rejects `http://` targets (except `localhost` / `127.0.0.1`).
+     - **HTTPS Required**: Rejects `http://` targets (including localhost/loopback by default) and embedded URL credentials (`userinfo`).
+     - **SSRF & DNS Guards (`ssrfGuard.ts` / `nodeNetworkTransport.ts`)**: Denies IPv4/IPv6 loopback (`127.0.0.0/8`, `::1`, `localhost`), RFC1918 private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Link-local (`169.254.0.0/16`, `fe80::/10`), IPv6 ULA (`fc00::/7`), CGNAT (`100.64.0.0/10`), and unconditionally blocks Cloud Metadata endpoints (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`, `metadata.google.internal`). In Node/MCP execution, DNS is resolved fail-closed before secret unsealing, every returned IP is validated, and the TCP/TLS connection is pinned to the validated IP to prevent DNS Rebinding.
+     - **Redirect, Size & Timeout Guards**: Automatic redirects are disabled (`redirect: "manual"`). When `followRedirects` is enabled, each hop (up to `maxRedirects = 5`) re-evaluates protocol/host/path/DNS, blocks `HTTPS -> HTTP` downgrades, and strips authentication headers on cross-origin redirects. Enforces request timeout (`15s`), max request body (`1 MiB`), and max response body (`2 MiB`).
      - **Egress Allowlist (`enforceEgressAllowlist`)**: Exact lowercase `URL.hostname` matching against `allowedHosts` (prevents subdomain/suffix spoofing like `api.example.com.attacker.dev`).
      - **Read-Only / Method Guards**: `readOnly: true` allows only `GET` and `HEAD`; `blockDelete: true` hard-blocks `DELETE` and `blockedPathPatterns` (`/settings`, `/keys`, `/hooks`, `/delete`, `/transfer`); `allowedPathPrefixes` restricts request paths; per-credential sliding-window rate limits and optional TTL expiry are enforced.
    - If policy evaluation fails, the secret is never unsealed and no outbound `fetch` is issued.

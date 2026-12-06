@@ -30,7 +30,7 @@ For the full threat analysis, see **[SECURITY_MODEL.md](./SECURITY_MODEL.md)**.
 ### In Scope (What Agent Key Vault Defends Against)
 - **Prompt Injection trying to leak credentials**: The AI Agent context holds only `{{vault.*}}` placeholders and `last4` masks; upstream responses are scrubbed before returning to the Agent.
 - **Agent directly reading raw credentials**: No UI view, API, or MCP tool returns raw secret values or ciphertext to the Agent.
-- **Agent sending authenticated requests to unauthorized hosts**: `evaluatePolicy()` verifies exact `URL.hostname` against `allowedHosts` before unsealing any secret.
+- **Agent sending authenticated requests to unauthorized hosts or internal networks (SSRF / DNS Rebinding / Open Redirects)**: `evaluatePolicy()` + `ssrfGuard.ts` block private/loopback/link-local/ULA/CGNAT/Cloud Metadata IPs, fail closed on DNS errors, pin validated IPs in Node (`nodeNetworkTransport.ts`) to prevent DNS rebinding, disable automatic redirects by default, block HTTPS→HTTP downgrades, strip auth headers on cross-origin redirects, and enforce timeout/body-size limits.
 - **Agent executing `DELETE` or high-risk write requests**: `readOnly` (`GET`/`HEAD` only), `blockDelete`, `blockedPathPatterns` (`/delete`, `/settings`, `/keys`, `/hooks`, `/transfer`), and `allowedPathPrefixes` reject unauthorized requests (`403 DENIED`) before secret unsealing.
 - **Offline copy of `vault.json`**: `vault.json` stores only Secret ciphertexts, AES-GCM nonces, KDF salt/parameters, `wrappedDek`, and policy/audit metadata—without the macOS Keychain KEK or Master Password, an offline copy cannot be decrypted.
 

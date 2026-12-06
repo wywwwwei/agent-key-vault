@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { FileKeyValueStore, getDefaultVaultFilePath } from "../core/fileStore";
 import { createNodeKeychainProvider } from "../core/nodeKeychain";
+import { createNodeDnsResolver, createNodePinnedFetch } from "../core/nodeNetworkTransport";
 import { T3nEnvironment } from "../core/types";
 import { VaultBackendRegistry } from "../core/vaultBackend";
 import { handleMcpMessage, JsonRpcRequest } from "./handler";
@@ -16,6 +17,8 @@ async function main() {
   const registry = new VaultBackendRegistry(store, {
     keychain,
     idleTimeoutMs: Number.isFinite(idleTimeoutMs) ? idleTimeoutMs : undefined,
+    dnsResolver: createNodeDnsResolver(),
+    pinnedFetch: createNodePinnedFetch(),
   });
 
   const backend = registry.getBackend();
