@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import { FileKeyValueStore, getDefaultVaultFilePath } from "../core/fileStore";
 import { createNodeKeychainProvider } from "../core/nodeKeychain";
 import { createNodeDnsResolver, createNodePinnedFetch } from "../core/nodeNetworkTransport";
+import { PersistentRateLimitStore } from "../core/policyEngine";
 import { T3nEnvironment } from "../core/types";
 import { VaultBackendRegistry } from "../core/vaultBackend";
 import { handleMcpMessage, JsonRpcRequest } from "./handler";
@@ -14,11 +15,16 @@ async function main() {
     ? Number(process.env.AGENT_VAULT_IDLE_MS)
     : undefined;
 
+  const rateLimitStore = new PersistentRateLimitStore(
+    new FileKeyValueStore(`${vaultPath}.ratelimits.json`)
+  );
+
   const registry = new VaultBackendRegistry(store, {
     keychain,
     idleTimeoutMs: Number.isFinite(idleTimeoutMs) ? idleTimeoutMs : undefined,
     dnsResolver: createNodeDnsResolver(),
     pinnedFetch: createNodePinnedFetch(),
+    rateLimitStore,
   });
 
   const backend = registry.getBackend();

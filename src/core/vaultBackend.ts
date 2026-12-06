@@ -11,8 +11,11 @@ import { KeyValueStore, unifiedStorage } from "./storage";
 import {
   connectT3nWithPrivateKey,
   disconnectT3nSession,
+  executeT3nRemoteProxy,
+  getActiveT3nSession,
   getT3nNodeUrl,
   probeT3nEnclave,
+  RemoteProxyExecutor,
   verifyT3nAgentApiKey,
 } from "./t3nAdapter";
 import {
@@ -229,20 +232,38 @@ export class LocalVaultBackend extends BaseVaultBackend {
 }
 
 export class T3CloudEnclaveBackend extends BaseVaultBackend {
+  private readonly remoteExecutor?: RemoteProxyExecutor;
+
   constructor(
     storeOrVault: KeyValueStore | EnclaveVault = unifiedStorage,
     t3nState?: T3nConnectionState,
-    options?: EnclaveVaultOptions
+    options?: EnclaveVaultOptions & { remoteExecutor?: RemoteProxyExecutor }
   ) {
     const vault =
       storeOrVault instanceof EnclaveVault
         ? storeOrVault
         : new EnclaveVault(storeOrVault, options);
     super("t3-cloud", vault, t3nState);
+    this.remoteExecutor = options?.remoteExecutor;
   }
 
   updateT3nState(next: T3nConnectionState): void {
     this.t3nState = next;
+  }
+
+  override executeProxy(
+    req: Omit<EnclaveHttpRequest, "executionMode">
+  ): Promise<EnclaveHttpResponse> {
+    const activeExecutor =
+      req.remoteExecutor ??
+      this.remoteExecutor ??
+      (this.t3nState.connected && getActiveT3nSession() ? executeT3nRemoteProxy : undefined);
+
+    return this.vault.executeWithEnclaveProxy({
+      ...req,
+      remoteExecutor: activeExecutor,
+      executionMode: this.executionMode(),
+    });
   }
 }
 

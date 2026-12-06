@@ -1,26 +1,26 @@
-import {
-  NODE_URLS,
+import type {
   SevSnpCollateral,
   SessionOrgDataClient,
   T3nClient,
-  createEthAuthInput,
-  createOrgDataClientFromSession,
-  detectQuoteVendor,
-  discoverWhoami,
-  eth_get_address,
-  fetchDkgAttestation,
-  fetchMlKemPublicKey,
-  fetchSevSnpCollateral,
-  loadWasmComponent,
-  maskKeyMaterial,
-  metamask_sign,
-  redactSecretsFromJson,
-  resolveTrustAnchor,
-  setEnvironment,
-  verifyDkgAttestation,
 } from "@terminal3/t3n-sdk";
-import { bytesToBase64 } from "./crypto";
-import { T3nConnectionState, T3nEnvironment } from "./types";
+import { scrubResponseForAgent } from "./responseScrubber";
+import { CredentialPolicy, HttpMethod, T3nConnectionState, T3nEnvironment } from "./types";
+
+export { scrubResponseForAgent };
+
+const DEFAULT_T3N_NODE_URLS: Record<T3nEnvironment, string> = {
+  sandbox: "https://sandbox.t3n.network",
+  testnet: "https://testnet.t3n.network",
+  production: "https://mainnet.t3n.network",
+};
+
+let sdkPromise: Promise<typeof import("@terminal3/t3n-sdk")> | null = null;
+async function loadT3nSdk(): Promise<typeof import("@terminal3/t3n-sdk")> {
+  if (!sdkPromise) {
+    sdkPromise = import("@terminal3/t3n-sdk");
+  }
+  return sdkPromise;
+}
 
 export interface T3nSessionHandle {
   client: T3nClient;
@@ -29,6 +29,27 @@ export interface T3nSessionHandle {
   baseUrl: string;
   orgDid?: string;
 }
+
+export interface RemoteTeeProxyInput {
+  credentialId: string;
+  credentialName: string;
+  placeholder: string;
+  method: HttpMethod;
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  policy: CredentialPolicy;
+}
+
+export interface RemoteTeeProxyResult {
+  status: number;
+  body: string;
+  remoteAttested?: boolean;
+}
+
+export type RemoteProxyExecutor = (
+  input: RemoteTeeProxyInput
+) => Promise<RemoteTeeProxyResult>;
 
 let activeT3nSession: T3nSessionHandle | null = null;
 
@@ -44,7 +65,7 @@ export function getT3nNodeUrl(env: T3nEnvironment, customUrl?: string): string {
   if (customUrl && customUrl.trim()) {
     return customUrl.trim().replace(/\/+$/, "");
   }
-  return NODE_URLS[env];
+  return DEFAULT_T3N_NODE_URLS[env];
 }
 
 export async function probeT3nEnclave(
@@ -53,11 +74,15 @@ export async function probeT3nEnclave(
 ): Promise<T3nConnectionState> {
   const nodeUrl = getT3nNodeUrl(env, customUrl);
   try {
-    setEnvironment(env);
+    const sdk = await loadT3nSdk();
+    sdk.setEnvironment(env);
+    const resolvedUrl =
+      customUrl && customUrl.trim() ? nodeUrl : sdk.NODE_URLS[env] ?? nodeUrl;
+
     const [attestation, encapsKey, trustAnchor] = await Promise.all([
-      fetchDkgAttestation(nodeUrl),
-      fetchMlKemPublicKey(nodeUrl).catch(() => undefined),
-      resolveTrustAnchor(env).catch(() => ({ unsafe_trust_server: true as const })),
+      sdk.fetchDkgAttestation(resolvedUrl),
+      sdk.fetchMlKemPublicKey(resolvedUrl).catch(() => undefined),
+      sdk.resolveTrustAnchor(env).catch(() => ({ unsafe_trust_server: true as const })),
     ]);
 
     const peerCount = attestation?.peer_ids?.length ?? 0;
@@ -67,7 +92,7 @@ export async function probeT3nEnclave(
       return {
         connected: false,
         environment: env,
-        nodeUrl,
+        nodeUrl: resolvedUrl,
         attestationVerified: false,
         peerCount: 0,
         attestationSummary: "T3N node returned no DKG attestation; remaining on Local Vault.",
@@ -82,16 +107,16 @@ export async function probeT3nEnclave(
       const sevSnpCollateral: Record<string, SevSnpCollateral> = {};
       if (trustAnchor.sev_snp_product) {
         for (const [peerId, quoteB64] of Object.entries(attestation.quotes)) {
-          const vendor = await detectQuoteVendor(quoteB64).catch(() => "unknown");
+          const vendor = await sdk.detectQuoteVendor(quoteB64).catch(() => "unknown");
           if (vendor === "sev-snp") {
-            sevSnpCollateral[peerId] = await fetchSevSnpCollateral(
+            sevSnpCollateral[peerId] = await sdk.fetchSevSnpCollateral(
               quoteB64,
               trustAnchor.sev_snp_product
             );
           }
         }
       }
-      const verified = await verifyDkgAttestation(
+      const verified = await sdk.verifyDkgAttestation(
         encapsKey,
         attestation.attestation_msg,
         attestation.peer_ids,
@@ -108,7 +133,7 @@ export async function probeT3nEnclave(
     return {
       connected: true,
       environment: env,
-      nodeUrl,
+      nodeUrl: resolvedUrl,
       attestationVerified,
       peerCount,
       attestationSummary: attestationVerified
@@ -134,31 +159,36 @@ export async function connectT3nWithPrivateKey(params: {
   customUrl?: string;
   orgDid?: string;
 }): Promise<T3nConnectionState> {
-  const nodeUrl = getT3nNodeUrl(params.env, params.customUrl);
-  setEnvironment(params.env);
+  const sdk = await loadT3nSdk();
+  const nodeUrl =
+    params.customUrl && params.customUrl.trim()
+      ? params.customUrl.trim().replace(/\/+$/, "")
+      : sdk.NODE_URLS[params.env] ?? getT3nNodeUrl(params.env);
+
+  sdk.setEnvironment(params.env);
 
   const normalizedKey = params.ethPrivateKey.trim().startsWith("0x")
     ? params.ethPrivateKey.trim()
     : `0x${params.ethPrivateKey.trim()}`;
 
-  const address = eth_get_address(normalizedKey);
-  const wasmComponent = await loadWasmComponent();
-  const trustAnchor = await resolveTrustAnchor(params.env).catch(() => ({
+  const address = sdk.eth_get_address(normalizedKey);
+  const wasmComponent = await sdk.loadWasmComponent();
+  const trustAnchor = await sdk.resolveTrustAnchor(params.env).catch(() => ({
     unsafe_trust_server: true as const,
   }));
 
-  const client = new T3nClient({
+  const client = new sdk.T3nClient({
     baseUrl: nodeUrl,
     wasmComponent,
     trustAnchor,
     handlers: {
-      EthSign: metamask_sign(address, undefined, normalizedKey),
+      EthSign: sdk.metamask_sign(address, undefined, normalizedKey),
     },
   });
 
   await client.handshake();
-  const did = await client.authenticate(createEthAuthInput(address));
-  const orgData = createOrgDataClientFromSession(client, nodeUrl);
+  const did = await client.authenticate(sdk.createEthAuthInput(address));
+  const orgData = sdk.createOrgDataClientFromSession(client, nodeUrl);
 
   activeT3nSession = {
     client,
@@ -188,8 +218,12 @@ export async function verifyT3nAgentApiKey(params: {
   apiKey: string;
   customUrl?: string;
 }): Promise<T3nConnectionState> {
-  const nodeUrl = getT3nNodeUrl(params.env, params.customUrl);
-  const whoami = await discoverWhoami({
+  const sdk = await loadT3nSdk();
+  const nodeUrl =
+    params.customUrl && params.customUrl.trim()
+      ? params.customUrl.trim().replace(/\/+$/, "")
+      : sdk.NODE_URLS[params.env] ?? getT3nNodeUrl(params.env);
+  const whoami = await sdk.discoverWhoami({
     baseUrl: nodeUrl,
     apiKey: params.apiKey.trim(),
   });
@@ -244,63 +278,38 @@ export async function syncSecretToT3nOrgVault(params: {
 }
 
 /**
- * Defense-in-depth response scrubber: strips accidentally echoed secrets (raw,
- * JSON-escaped, URL-encoded, Base64/Base64url) before returning upstream HTTP
- * responses to the AI Planner.
- *
- * NOTE: Response scrubbing is strictly a defense-in-depth layer, NOT the core
- * security boundary (an adversarial upstream could encode or split a secret in
- * arbitrary ways). Core security relies on never exposing raw credentials to the
- * Agent and enforcing pre-unseal policy, Egress Allowlist, and SSRF guards.
+ * Executes a placeholder HTTP request inside the active Terminal 3 TEE Enclave
+ * session (`T3nClient.execute`), so the secret never needs to be unsealed locally.
  */
-export function scrubResponseForAgent(
-  rawText: string,
-  knownPlaintextSecrets: string[]
-): string {
-  let scrubbed = rawText;
-
-  for (const secret of knownPlaintextSecrets) {
-    if (!secret || secret.length < 6) continue;
-    const masked = maskKeyMaterial(secret);
-    const replacement = `[REDACTED_BY_VAULT:${masked}]`;
-
-    const variants = new Set<string>([secret]);
-    const jsonEscaped = JSON.stringify(secret).slice(1, -1);
-    if (jsonEscaped && jsonEscaped.length >= 6) variants.add(jsonEscaped);
-    const slashEscaped = secret.replace(/\//g, "\\/");
-    if (slashEscaped && slashEscaped.length >= 6) variants.add(slashEscaped);
-    const urlEncoded = encodeURIComponent(secret);
-    if (urlEncoded && urlEncoded.length >= 6) variants.add(urlEncoded);
-    const uriEncoded = encodeURI(secret);
-    if (uriEncoded && uriEncoded.length >= 6) variants.add(uriEncoded);
-
-    const b64 = bytesToBase64(new TextEncoder().encode(secret));
-    if (b64 && b64.length >= 8) {
-      variants.add(b64);
-      variants.add(b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
-    }
-
-    for (const variant of variants) {
-      if (scrubbed.includes(variant)) {
-        scrubbed = scrubbed.split(variant).join(replacement);
-      }
-    }
+export async function executeT3nRemoteProxy(
+  input: RemoteTeeProxyInput
+): Promise<RemoteTeeProxyResult> {
+  if (!activeT3nSession) {
+    throw new Error("T3N session is not active; cannot execute inside remote TEE.");
   }
 
-  // Common bearer/token patterns in echoed headers or debug payloads
-  scrubbed = scrubbed
-    .replace(/(gh[pousr]_[A-Za-z0-9_]{12,})/g, "[REDACTED_GITHUB_TOKEN]")
-    .replace(/(sk-[A-Za-z0-9_-]{16,})/g, "[REDACTED_API_KEY]")
-    .replace(/(ya29\.[A-Za-z0-9_-]{20,})/g, "[REDACTED_OAUTH_TOKEN]");
+  const rawResult = await activeT3nSession.client.execute({
+    contract_id: "z:vault:proxy",
+    function_name: "proxy-execute",
+    input: {
+      credential_id: input.credentialId,
+      credential_name: input.credentialName,
+      placeholder: input.placeholder,
+      method: input.method,
+      url: input.url,
+      headers: input.headers,
+      body: input.body,
+      org_did: activeT3nSession.orgDid,
+      allowed_hosts: input.policy.allowedHosts,
+      read_only: input.policy.flags.readOnly,
+      block_delete: input.policy.flags.blockDelete,
+    },
+  });
 
-  try {
-    const trimmed = scrubbed.trim();
-    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-      scrubbed = redactSecretsFromJson(scrubbed);
-    }
-  } catch {
-    // Keep text as-is if not valid JSON
-  }
-
-  return scrubbed;
+  const parsed = JSON.parse(rawResult) as { status?: number; body?: string };
+  return {
+    status: typeof parsed.status === "number" ? parsed.status : 200,
+    body: typeof parsed.body === "string" ? parsed.body : rawResult,
+    remoteAttested: true,
+  };
 }

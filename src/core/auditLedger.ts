@@ -13,6 +13,7 @@ import {
   AuditVerdict,
   ExecutionMode,
   LedgerVerificationResult,
+  VaultVersionConflictError,
 } from "./types";
 
 export const GENESIS_HASH = "0".repeat(64);
@@ -114,51 +115,66 @@ export class AuditLedger {
   }
 
   async append(params: AppendAuditParams): Promise<AuditEntry> {
-    const entries = await this.getEntries();
+    const maxAttempts = 4;
     const signer = await this.getSigner();
-    const prevHash = entries.length > 0 ? entries[entries.length - 1].entryHash : GENESIS_HASH;
-    const seq = entries.length + 1;
     const timestampMs = params.timestampMs ?? Date.now();
     const timestamp = new Date(timestampMs).toISOString();
     const requestDigest = await sha256Hex(canonicalStringify(params.requestPayloadForDigest));
 
-    const bodyForHash = {
-      seq,
-      timestamp,
-      timestampMs,
-      executionMode: params.executionMode,
-      actor: params.actor,
-      credentialId: params.credentialId,
-      credentialName: params.credentialName,
-      placeholder: params.placeholder,
-      method: params.method,
-      targetUrl: params.targetUrl,
-      egressHost: params.egressHost,
-      verdict: params.verdict,
-      statusCode: params.statusCode,
-      denyReason: params.denyReason,
-      policySummary: params.policySummary,
-      requestDigest,
-      prevHash,
-    };
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const entries = await this.getEntries();
+      const prevHash = entries.length > 0 ? entries[entries.length - 1].entryHash : GENESIS_HASH;
+      const seq = entries.length + 1;
 
-    const entryHash = await sha256Hex(canonicalStringify(bodyForHash));
-    const signature = await signHexDigest(signer.privateKey, entryHash);
+      const bodyForHash = {
+        seq,
+        timestamp,
+        timestampMs,
+        executionMode: params.executionMode,
+        actor: params.actor,
+        credentialId: params.credentialId,
+        credentialName: params.credentialName,
+        placeholder: params.placeholder,
+        method: params.method,
+        targetUrl: params.targetUrl,
+        egressHost: params.egressHost,
+        verdict: params.verdict,
+        statusCode: params.statusCode,
+        denyReason: params.denyReason,
+        policySummary: params.policySummary,
+        requestDigest,
+        prevHash,
+      };
 
-    const entry: AuditEntry = {
-      ...bodyForHash,
-      entryHash,
-      signature,
-      signerPublicKeyJwk: signer.publicKeyJwk,
-    };
+      const entryHash = await sha256Hex(canonicalStringify(bodyForHash));
+      const signature = await signHexDigest(signer.privateKey, entryHash);
 
-    if (this.adapter) {
-      await this.adapter.appendEntry(entry);
-    } else {
-      const nextEntries = [...entries, entry];
-      await this.store.setItem(LEDGER_STORAGE_KEY, JSON.stringify(nextEntries));
+      const entry: AuditEntry = {
+        ...bodyForHash,
+        entryHash,
+        signature,
+        signerPublicKeyJwk: signer.publicKeyJwk,
+      };
+
+      try {
+        if (this.adapter) {
+          await this.adapter.appendEntry(entry);
+        } else {
+          const nextEntries = [...entries, entry];
+          await this.store.setItem(LEDGER_STORAGE_KEY, JSON.stringify(nextEntries));
+        }
+        return entry;
+      } catch (err) {
+        const isConflict =
+          err instanceof VaultVersionConflictError ||
+          (err instanceof Error && err.name === "VaultVersionConflictError");
+        if (!isConflict || attempt === maxAttempts) {
+          throw err;
+        }
+      }
     }
-    return entry;
+
+    throw new VaultVersionConflictError("Audit append failed after optimistic lock retries.");
   }
 
   async verifyChain(entriesOverride?: AuditEntry[]): Promise<LedgerVerificationResult> {

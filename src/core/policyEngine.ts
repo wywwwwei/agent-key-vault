@@ -1,4 +1,5 @@
 import { checkHostnameSsrf } from "./ssrfGuard";
+import type { KeyValueStore } from "./storage";
 import {
   CredentialPolicy,
   HttpMethod,
@@ -7,6 +8,90 @@ import {
 } from "./types";
 
 const rateWindowMap = new Map<string, number[]>();
+
+export interface RateLimitStore {
+  consume(credentialId: string, limitPerMinute: number, nowMs?: number): Promise<boolean>;
+  clear(credentialId?: string): Promise<void>;
+}
+
+export class InMemoryRateLimitStore implements RateLimitStore {
+  private readonly windows = new Map<string, number[]>();
+
+  async consume(credentialId: string, limitPerMinute: number, nowMs = Date.now()): Promise<boolean> {
+    const recent = (this.windows.get(credentialId) ?? []).filter((t) => nowMs - t < 60_000);
+    if (recent.length >= limitPerMinute) {
+      this.windows.set(credentialId, recent);
+      return false;
+    }
+    recent.push(nowMs);
+    this.windows.set(credentialId, recent);
+    return true;
+  }
+
+  async clear(credentialId?: string): Promise<void> {
+    if (credentialId) {
+      this.windows.delete(credentialId);
+    } else {
+      this.windows.clear();
+    }
+  }
+}
+
+export const RATE_LIMIT_STORAGE_KEY = "agent_key_vault_rate_limits_v1";
+
+/**
+ * Persistent sliding-window rate limiter backed by `KeyValueStore` so
+ * rate-limit quotas survive process restarts and can be shared via a sidecar store.
+ */
+export class PersistentRateLimitStore implements RateLimitStore {
+  private readonly store: KeyValueStore;
+  private readonly storageKey: string;
+
+  constructor(store: KeyValueStore, storageKey: string = RATE_LIMIT_STORAGE_KEY) {
+    this.store = store;
+    this.storageKey = storageKey;
+  }
+
+  private async readMap(): Promise<Record<string, number[]>> {
+    try {
+      const raw = await this.store.getItem(this.storageKey);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, number[]>;
+      }
+    } catch {
+      // Treat unreadable rate-limit cache as empty window rather than breaking vault
+    }
+    return {};
+  }
+
+  async consume(credentialId: string, limitPerMinute: number, nowMs = Date.now()): Promise<boolean> {
+    const map = await this.readMap();
+    const recent = (Array.isArray(map[credentialId]) ? map[credentialId] : []).filter(
+      (t) => typeof t === "number" && nowMs - t < 60_000
+    );
+    if (recent.length >= limitPerMinute) {
+      map[credentialId] = recent;
+      await this.store.setItem(this.storageKey, JSON.stringify(map));
+      return false;
+    }
+    recent.push(nowMs);
+    map[credentialId] = recent;
+    await this.store.setItem(this.storageKey, JSON.stringify(map));
+    return true;
+  }
+
+  async clear(credentialId?: string): Promise<void> {
+    if (!credentialId) {
+      await this.store.removeItem(this.storageKey);
+      return;
+    }
+    const map = await this.readMap();
+    delete map[credentialId];
+    await this.store.setItem(this.storageKey, JSON.stringify(map));
+  }
+}
 
 export function defaultPolicyForService(service: ServiceKind): CredentialPolicy {
   switch (service) {

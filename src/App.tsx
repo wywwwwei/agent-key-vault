@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useState } from "react";
 import { AddCredentialModal } from "./components/AddCredentialModal";
 import { AuditLogPanel } from "./components/AuditLogPanel";
 import { McpSetupModal } from "./components/McpSetupModal";
@@ -8,139 +8,45 @@ import { VaultBackendModal } from "./components/VaultBackendModal";
 import { VaultLockGate } from "./components/VaultLockGate";
 import { VaultPanel } from "./components/VaultPanel";
 import { VaultSecurityModal } from "./components/VaultSecurityModal";
-import {
-  AddSecretInput,
-  DEFAULT_IDLE_TIMEOUT_MS,
-  RedactedSecretView,
-  VaultInitOptions,
-} from "./core/enclaveVault";
-import { AuditEntry, CredentialPolicy, HttpMethod, VaultLockStatus } from "./core/types";
-import { VaultBackendRegistry, VaultBackendStatus } from "./core/vaultBackend";
+import { RedactedSecretView } from "./core/enclaveVault";
+import { useVaultController } from "./hooks/useVaultController";
 
 interface AppProps {
   compact?: boolean;
   activeHost?: string;
 }
 
-const backendRegistry = new VaultBackendRegistry();
-
 export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>("vault");
-  const [secrets, setSecrets] = useState<RedactedSecretView[]>([]);
-  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
-  const [backendStatus, setBackendStatus] = useState<VaultBackendStatus>(() =>
-    backendRegistry.getBackend().getStatus()
-  );
-  const [lockStatus, setLockStatus] = useState<VaultLockStatus>({
-    initialized: false,
-    locked: true,
-    secretCount: 0,
-    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
-    autoLockAtMs: null,
-    keychainAvailable: false,
-    keychainPlatform: "none",
-  });
-  const [vaultError, setVaultError] = useState<string | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [backendModalOpen, setBackendModalOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [testingSecret, setTestingSecret] = useState<RedactedSecretView | null>(null);
 
-  const refreshState = useCallback(async () => {
-    const backend = backendRegistry.getBackend();
-    try {
-      const [nextLock, nextSecrets, nextLogs] = await Promise.all([
-        backend.getLockStatus(),
-        backend.listSecrets(),
-        backend.getAuditEntries(),
-      ]);
-      setLockStatus(nextLock);
-      setSecrets(nextSecrets);
-      setAuditEntries(nextLogs);
-      setBackendStatus(backend.getStatus());
-      setVaultError(null);
-    } catch (err) {
-      setVaultError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshState();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        refreshState();
-      }
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [refreshState]);
-
-  const deniedCount = useMemo(
-    () => auditEntries.filter((e) => e.verdict === "DENIED").length,
-    [auditEntries]
-  );
-
-  const handleInitialize = async (options: VaultInitOptions) => {
-    await backendRegistry.getBackend().initializeVault(options);
-    await refreshState();
-  };
-
-  const handleUnlock = async (password?: string) => {
-    await backendRegistry.getBackend().unlockVault(password);
-    await refreshState();
-  };
+  const {
+    registry,
+    secrets,
+    auditEntries,
+    backendStatus,
+    lockStatus,
+    vaultError,
+    deniedCount,
+    refreshState,
+    initializeVault,
+    unlockVault,
+    lockVault,
+    addSecret,
+    updatePolicy,
+    deleteSecret,
+    executeRuleTest,
+  } = useVaultController();
 
   const handleLock = () => {
-    backendRegistry.getBackend().lockVault();
+    lockVault();
     setSecurityModalOpen(false);
     setAddModalOpen(false);
     setTestingSecret(null);
-    refreshState();
-  };
-
-  const handleAddSecret = async (input: AddSecretInput) => {
-    await backendRegistry.getBackend().addSecret(input);
-    await refreshState();
-  };
-
-  const handleUpdatePolicy = async (
-    credentialId: string,
-    policy: CredentialPolicy
-  ) => {
-    await backendRegistry.getBackend().updatePolicy(credentialId, policy);
-    await refreshState();
-  };
-
-  const handleDeleteSecret = async (credentialId: string) => {
-    await backendRegistry.getBackend().deleteSecret(credentialId);
-    await refreshState();
-  };
-
-  const handleExecuteRuleTest = async (params: {
-    credentialId: string;
-    method: HttpMethod;
-    url: string;
-    dryRun: boolean;
-  }) => {
-    const res = await backendRegistry.getBackend().executeProxy({
-      credentialId: params.credentialId,
-      actor: "ui:policy-tester",
-      stepTitle: `Rule Test: ${params.method} ${params.url}`,
-      method: params.method,
-      url: params.url,
-      dryRun: params.dryRun,
-      sandboxResponder: async (req) => ({
-        status: 200,
-        body: JSON.stringify({
-          ok: true,
-          proxiedMethod: req.method,
-          proxiedUrl: req.url,
-          note: "Simulated upstream 200 OK (real token stayed inside Vault boundary).",
-        }),
-      }),
-    });
-    await refreshState();
-    return res;
   };
 
   const isUnlocked = lockStatus.initialized && !lockStatus.locked;
@@ -173,8 +79,8 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
         {!isUnlocked ? (
           <VaultLockGate
             status={lockStatus}
-            onInitialize={handleInitialize}
-            onUnlock={handleUnlock}
+            onInitialize={initializeVault}
+            onUnlock={unlockVault}
           />
         ) : !compact ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -182,8 +88,8 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
               <VaultPanel
                 secrets={secrets}
                 onAddClick={() => setAddModalOpen(true)}
-                onUpdatePolicy={handleUpdatePolicy}
-                onDeleteSecret={handleDeleteSecret}
+                onUpdatePolicy={updatePolicy}
+                onDeleteSecret={deleteSecret}
                 onTestSecret={(s) => setTestingSecret(s)}
               />
             </div>
@@ -191,8 +97,8 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
               <AuditLogPanel
                 entries={auditEntries}
                 onRefresh={refreshState}
-                onVerifyChain={() => backendRegistry.getBackend().verifyAuditChain()}
-                onSimulateTamper={() => backendRegistry.getBackend().simulateTamperCheck()}
+                onVerifyChain={() => registry.getBackend().verifyAuditChain()}
+                onSimulateTamper={() => registry.getBackend().simulateTamperCheck()}
               />
             </div>
           </div>
@@ -200,16 +106,16 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
           <VaultPanel
             secrets={secrets}
             onAddClick={() => setAddModalOpen(true)}
-            onUpdatePolicy={handleUpdatePolicy}
-            onDeleteSecret={handleDeleteSecret}
+            onUpdatePolicy={updatePolicy}
+            onDeleteSecret={deleteSecret}
             onTestSecret={(s) => setTestingSecret(s)}
           />
         ) : (
           <AuditLogPanel
             entries={auditEntries}
             onRefresh={refreshState}
-            onVerifyChain={() => backendRegistry.getBackend().verifyAuditChain()}
-            onSimulateTamper={() => backendRegistry.getBackend().simulateTamperCheck()}
+            onVerifyChain={() => registry.getBackend().verifyAuditChain()}
+            onSimulateTamper={() => registry.getBackend().simulateTamperCheck()}
           />
         )}
       </main>
@@ -217,13 +123,13 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
       <AddCredentialModal
         open={addModalOpen}
         onClose={() => setAddModalOpen(false)}
-        onSubmit={handleAddSecret}
+        onSubmit={addSecret}
       />
 
       <PolicyTestModal
         secret={testingSecret}
         onClose={() => setTestingSecret(null)}
-        onExecuteTest={handleExecuteRuleTest}
+        onExecuteTest={executeRuleTest}
       />
 
       <McpSetupModal
@@ -236,15 +142,15 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
         onClose={() => setSecurityModalOpen(false)}
         status={lockStatus}
         onSetIdleTimeout={(ms) => {
-          backendRegistry.getBackend().setIdleTimeoutMs(ms);
-          refreshState();
+          registry.getBackend().setIdleTimeoutMs(ms);
+          void refreshState();
         }}
         onChangePassword={async (oldPw, newPw) => {
-          await backendRegistry.getBackend().changeMasterPassword(oldPw, newPw);
+          await registry.getBackend().changeMasterPassword(oldPw, newPw);
           await refreshState();
         }}
         onRotateDek={async (pw) => {
-          await backendRegistry.getBackend().rotateDek(pw);
+          await registry.getBackend().rotateDek(pw);
           await refreshState();
         }}
       />
@@ -254,19 +160,19 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
         onClose={() => setBackendModalOpen(false)}
         status={backendStatus}
         onSwitchLocal={() => {
-          backendRegistry.switchToLocal();
-          refreshState();
+          registry.switchToLocal();
+          void refreshState();
         }}
         onProbeT3n={async (env, customUrl) => {
-          await backendRegistry.probeT3n(env, customUrl);
+          await registry.probeT3n(env, customUrl);
           await refreshState();
         }}
         onConnectEth={async (params) => {
-          await backendRegistry.connectT3nWithPrivateKey(params);
+          await registry.connectT3nWithPrivateKey(params);
           await refreshState();
         }}
         onConnectApiKey={async (params) => {
-          await backendRegistry.connectT3nWithApiKey(params);
+          await registry.connectT3nWithApiKey(params);
           await refreshState();
         }}
       />
