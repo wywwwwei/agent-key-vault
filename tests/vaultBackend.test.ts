@@ -3,16 +3,23 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileKeyValueStore } from "../src/core/fileStore";
+import { MemoryKeychainProvider } from "../src/core/keychainTypes";
 import { createMemoryStore } from "../src/core/storage";
 import {
   T3CloudEnclaveBackend,
   VaultBackendRegistry,
 } from "../src/core/vaultBackend";
 
+const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
+
 describe("VaultBackendRegistry & FileKeyValueStore", () => {
   it("defaults to LocalVaultBackend with local-vault mode and never labels local mode as TEE", async () => {
-    const registry = new VaultBackendRegistry(createMemoryStore());
+    const registry = new VaultBackendRegistry(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
     const backend = registry.getBackend();
+    await backend.initializeVault({ mode: "keychain" });
     const status = backend.getStatus();
 
     expect(backend.kind).toBe("local-vault");
@@ -57,12 +64,14 @@ describe("VaultBackendRegistry & FileKeyValueStore", () => {
     expect(attested.getStatus().label).toContain("T3 TEE");
   });
 
-  it("persists secrets and audit logs via FileKeyValueStore", async () => {
+  it("persists encrypted envelope across FileKeyValueStore restarts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "agent-vault-test-"));
     try {
       const filePath = join(dir, "vault.json");
+      const keychain = new MemoryKeychainProvider(true);
       const store1 = new FileKeyValueStore(filePath);
-      const reg1 = new VaultBackendRegistry(store1);
+      const reg1 = new VaultBackendRegistry(store1, { keychain });
+      await reg1.getBackend().initializeVault({ mode: "keychain" });
       await reg1.getBackend().addSecret({
         name: "Persisted Key",
         service: "custom",
@@ -70,13 +79,18 @@ describe("VaultBackendRegistry & FileKeyValueStore", () => {
       });
 
       const store2 = new FileKeyValueStore(filePath);
-      const reg2 = new VaultBackendRegistry(store2);
+      const reg2 = new VaultBackendRegistry(store2, { keychain });
+      const lockStatus = await reg2.getBackend().getLockStatus();
+      expect(lockStatus.initialized).toBe(true);
+      expect(lockStatus.locked).toBe(true);
+
+      await reg2.getBackend().unlockVault();
       const secrets = await reg2.getBackend().listSecrets();
       const audit = await reg2.getBackend().getAuditEntries();
 
       expect(secrets.length).toBe(1);
       expect(secrets[0].last4).toBe("9988");
-      expect(audit.length).toBe(1);
+      expect(audit.length).toBe(2); // init + seal
       expect(audit[0].executionMode).toBe("local-vault");
     } finally {
       rmSync(dir, { recursive: true, force: true });

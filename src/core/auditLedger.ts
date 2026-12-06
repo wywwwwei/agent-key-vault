@@ -36,6 +36,13 @@ export interface AppendAuditParams {
   timestampMs?: number;
 }
 
+export interface AuditLedgerAdapter {
+  getEntries(): Promise<AuditEntry[]>;
+  appendEntry(entry: AuditEntry): Promise<void>;
+  getSignerIdentity(): Promise<EnclaveSigningIdentity>;
+  clearEntries(): Promise<void>;
+}
+
 interface PersistedSigner {
   publicKeyJwk: JsonWebKey;
   privateKeyJwk: JsonWebKey;
@@ -45,18 +52,23 @@ interface PersistedSigner {
  * Append-only SHA-256 hash-chained & ECDSA P-256 signed audit log.
  * Detects accidental corruption, truncation, and naive post-hoc edits.
  * To detect full-chain re-signing by a local attacker with write access to
- * SIGNER_STORAGE_KEY, verify against an externally saved proof / head hash
+ * the local store, verify against an externally saved proof / head hash
  * or use an attested remote TEE signer.
  */
 export class AuditLedger {
   private readonly store: KeyValueStore;
+  private readonly adapter?: AuditLedgerAdapter;
   private signerPromise: Promise<EnclaveSigningIdentity> | null = null;
 
-  constructor(store: KeyValueStore = unifiedStorage) {
+  constructor(store: KeyValueStore = unifiedStorage, adapter?: AuditLedgerAdapter) {
     this.store = store;
+    this.adapter = adapter;
   }
 
   private async getSigner(): Promise<EnclaveSigningIdentity> {
+    if (this.adapter) {
+      return this.adapter.getSignerIdentity();
+    }
     if (!this.signerPromise) {
       this.signerPromise = (async () => {
         const raw = await this.store.getItem(SIGNER_STORAGE_KEY);
@@ -88,6 +100,9 @@ export class AuditLedger {
   }
 
   async getEntries(): Promise<AuditEntry[]> {
+    if (this.adapter) {
+      return this.adapter.getEntries();
+    }
     const raw = await this.store.getItem(LEDGER_STORAGE_KEY);
     if (!raw) return [];
     try {
@@ -137,8 +152,12 @@ export class AuditLedger {
       signerPublicKeyJwk: signer.publicKeyJwk,
     };
 
-    const nextEntries = [...entries, entry];
-    await this.store.setItem(LEDGER_STORAGE_KEY, JSON.stringify(nextEntries));
+    if (this.adapter) {
+      await this.adapter.appendEntry(entry);
+    } else {
+      const nextEntries = [...entries, entry];
+      await this.store.setItem(LEDGER_STORAGE_KEY, JSON.stringify(nextEntries));
+    }
     return entry;
   }
 
@@ -261,6 +280,10 @@ export class AuditLedger {
   }
 
   async clearForReset(): Promise<void> {
+    if (this.adapter) {
+      await this.adapter.clearEntries();
+      return;
+    }
     await this.store.removeItem(LEDGER_STORAGE_KEY);
   }
 }

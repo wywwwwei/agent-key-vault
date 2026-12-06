@@ -9,6 +9,31 @@ export type ExecutionMode =
   | "t3-remote-unattested"
   | "t3-hardware-tee";
 
+export type KdfAlgorithm = "os-keychain" | "argon2id" | "scrypt";
+
+export interface WrappedKeyBlob {
+  ciphertextB64: string;
+  nonceB64: string;
+}
+
+export interface KdfConfig {
+  algorithm: KdfAlgorithm;
+  saltB64: string;
+  params: {
+    // os-keychain
+    platform?: string;
+    account?: string;
+    // argon2id
+    t?: number;
+    m?: number;
+    p?: number;
+    dkLen?: number;
+    // scrypt
+    N?: number;
+    r?: number;
+  };
+}
+
 export interface PermissionFlags {
   /** Read-Only / No-Delete: permits GET/HEAD only and blocks all write/delete requests */
   readOnly: boolean;
@@ -49,16 +74,83 @@ export interface SealedSecretRecord {
   /** HTTP injection header name, e.g. "Authorization" or "X-API-Key" */
   headerName: string;
   headerPrefix: string;
-  /** AES-256-GCM ciphertext and IV (unsealed only inside the proxy execution function) */
+  /** AES-256-GCM ciphertext and 12-byte nonce (unsealed only with active DEK) */
   ciphertextB64: string;
-  ivB64: string;
+  nonceB64: string;
   version: number;
   policy: CredentialPolicy;
   createdAtMs: number;
   updatedAtMs: number;
-  /** Whether this secret has been synced to the T3N TEE OrgData / KV store */
+  /** Whether this secret has been synced to Terminal 3 OrgData */
   syncedToT3n?: boolean;
   t3nSecretVersion?: number;
+}
+
+export interface VaultEnvelopeV2 {
+  version: 2;
+  kdf: KdfConfig;
+  wrappedDek: WrappedKeyBlob;
+  secrets: SealedSecretRecord[];
+  audit?: {
+    signerPublicKeyJwk?: JsonWebKey;
+    wrappedSigningPrivateKey?: WrappedKeyBlob;
+    entries: AuditEntry[];
+  };
+}
+
+export interface VaultLockStatus {
+  initialized: boolean;
+  locked: boolean;
+  kdfAlgorithm?: KdfAlgorithm;
+  secretCount: number;
+  idleTimeoutMs: number;
+  autoLockAtMs: number | null;
+  keychainAvailable: boolean;
+  keychainPlatform: string;
+}
+
+export class VaultError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "VaultError";
+    this.code = code;
+  }
+}
+
+export class VaultLockedError extends VaultError {
+  constructor(message = "Vault is locked. Unlock it first.") {
+    super("VAULT_LOCKED", message);
+    this.name = "VaultLockedError";
+  }
+}
+
+export class VaultNotInitializedError extends VaultError {
+  constructor(message = "Vault is not initialized. Initialize with Keychain or Master Password first.") {
+    super("VAULT_NOT_INITIALIZED", message);
+    this.name = "VaultNotInitializedError";
+  }
+}
+
+export class VaultAlreadyInitializedError extends VaultError {
+  constructor(message = "Vault is already initialized. Unlock it instead of re-initializing.") {
+    super("VAULT_ALREADY_INITIALIZED", message);
+    this.name = "VaultAlreadyInitializedError";
+  }
+}
+
+export class InvalidMasterPasswordError extends VaultError {
+  constructor(message = "Invalid master password or KEK; failed to unwrap DEK.") {
+    super("INVALID_MASTER_PASSWORD", message);
+    this.name = "InvalidMasterPasswordError";
+  }
+}
+
+export class VaultCorruptedError extends VaultError {
+  constructor(message = "Vault file is corrupted or malformed.") {
+    super("VAULT_CORRUPTED", message);
+    this.name = "VaultCorruptedError";
+  }
 }
 
 export interface PolicyEvaluationResult {
@@ -122,15 +214,6 @@ export interface EnclaveExecutionTrace {
   auditHash: string;
   auditSeq: number;
   simulatedUpstream?: boolean;
-}
-
-export interface AgentMessage {
-  id: string;
-  role: "user" | "assistant" | "system";
-  content: string;
-  timestampMs: number;
-  traces?: EnclaveExecutionTrace[];
-  modeLabel?: string;
 }
 
 export interface T3nConnectionState {

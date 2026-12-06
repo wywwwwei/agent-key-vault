@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
+import { MemoryKeychainProvider } from "../src/core/keychainTypes";
 import { clearRateLimitWindow } from "../src/core/policyEngine";
 import { createMemoryStore } from "../src/core/storage";
 import { LocalVaultBackend } from "../src/core/vaultBackend";
@@ -10,7 +11,9 @@ describe("MCP Server JSON-RPC Handler", () => {
   });
 
   it("handles initialize and tools/list", async () => {
-    const backend = new LocalVaultBackend(createMemoryStore());
+    const backend = new LocalVaultBackend(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+    });
 
     const init = await handleMcpMessage(
       { jsonrpc: "2.0", id: 1, method: "initialize" },
@@ -33,7 +36,11 @@ describe("MCP Server JSON-RPC Handler", () => {
   });
 
   it("exposes capabilities without plaintext and enforces policy on vault_http_request", async () => {
-    const backend = new LocalVaultBackend(createMemoryStore());
+    const backend = new LocalVaultBackend(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+    });
+    await backend.initializeVault({ mode: "keychain" });
+
     const secretValue = "sk_live_SuperSecretMcpTest9900";
     const added = await backend.addSecret({
       name: "Internal Billing API",
@@ -120,6 +127,6 @@ describe("MCP Server JSON-RPC Handler", () => {
       (auditResp?.result as { content: Array<{ text: string }> }).content[0].text
     );
     expect(auditPayload.verification.valid).toBe(true);
-    expect(auditPayload.verification.checkedCount).toBe(3); // seal + allowed + denied
+    expect(auditPayload.verification.checkedCount).toBe(4); // init + seal + allowed + denied
   });
 });

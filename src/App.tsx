@@ -5,9 +5,16 @@ import { McpSetupModal } from "./components/McpSetupModal";
 import { PolicyTestModal } from "./components/PolicyTestModal";
 import { ActiveTab, TopBar } from "./components/TopBar";
 import { VaultBackendModal } from "./components/VaultBackendModal";
+import { VaultLockGate } from "./components/VaultLockGate";
 import { VaultPanel } from "./components/VaultPanel";
-import { AddSecretInput, RedactedSecretView } from "./core/enclaveVault";
-import { AuditEntry, CredentialPolicy, HttpMethod } from "./core/types";
+import { VaultSecurityModal } from "./components/VaultSecurityModal";
+import {
+  AddSecretInput,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  RedactedSecretView,
+  VaultInitOptions,
+} from "./core/enclaveVault";
+import { AuditEntry, CredentialPolicy, HttpMethod, VaultLockStatus } from "./core/types";
 import { VaultBackendRegistry, VaultBackendStatus } from "./core/vaultBackend";
 
 interface AppProps {
@@ -24,20 +31,38 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
   const [backendStatus, setBackendStatus] = useState<VaultBackendStatus>(() =>
     backendRegistry.getBackend().getStatus()
   );
+  const [lockStatus, setLockStatus] = useState<VaultLockStatus>({
+    initialized: false,
+    locked: true,
+    secretCount: 0,
+    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+    autoLockAtMs: null,
+    keychainAvailable: false,
+    keychainPlatform: "none",
+  });
+  const [vaultError, setVaultError] = useState<string | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [backendModalOpen, setBackendModalOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [testingSecret, setTestingSecret] = useState<RedactedSecretView | null>(null);
 
   const refreshState = useCallback(async () => {
     const backend = backendRegistry.getBackend();
-    const [nextSecrets, nextLogs] = await Promise.all([
-      backend.listSecrets(),
-      backend.getAuditEntries(),
-    ]);
-    setSecrets(nextSecrets);
-    setAuditEntries(nextLogs);
-    setBackendStatus(backend.getStatus());
+    try {
+      const [nextLock, nextSecrets, nextLogs] = await Promise.all([
+        backend.getLockStatus(),
+        backend.listSecrets(),
+        backend.getAuditEntries(),
+      ]);
+      setLockStatus(nextLock);
+      setSecrets(nextSecrets);
+      setAuditEntries(nextLogs);
+      setBackendStatus(backend.getStatus());
+      setVaultError(null);
+    } catch (err) {
+      setVaultError(err instanceof Error ? err.message : String(err));
+    }
   }, []);
 
   useEffect(() => {
@@ -54,6 +79,24 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
     () => auditEntries.filter((e) => e.verdict === "DENIED").length,
     [auditEntries]
   );
+
+  const handleInitialize = async (options: VaultInitOptions) => {
+    await backendRegistry.getBackend().initializeVault(options);
+    await refreshState();
+  };
+
+  const handleUnlock = async (password?: string) => {
+    await backendRegistry.getBackend().unlockVault(password);
+    await refreshState();
+  };
+
+  const handleLock = () => {
+    backendRegistry.getBackend().lockVault();
+    setSecurityModalOpen(false);
+    setAddModalOpen(false);
+    setTestingSecret(null);
+    refreshState();
+  };
 
   const handleAddSecret = async (input: AddSecretInput) => {
     await backendRegistry.getBackend().addSecret(input);
@@ -100,12 +143,15 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
     return res;
   };
 
+  const isUnlocked = lockStatus.initialized && !lockStatus.locked;
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         backendStatus={backendStatus}
+        lockStatus={lockStatus}
         secretCount={secrets.length}
         auditCount={auditEntries.length}
         deniedCount={deniedCount}
@@ -113,10 +159,24 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
         activeHost={activeHost}
         onOpenBackendModal={() => setBackendModalOpen(true)}
         onOpenMcpModal={() => setMcpModalOpen(true)}
+        onOpenSecurityModal={() => setSecurityModalOpen(true)}
+        onLockVault={handleLock}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-5 py-4">
-        {!compact ? (
+        {vaultError && (
+          <div className="mb-4 rounded-xl bg-rose-500/10 border border-rose-500/40 px-4 py-3 text-xs text-rose-200">
+            <strong>Vault Error:</strong> {vaultError}
+          </div>
+        )}
+
+        {!isUnlocked ? (
+          <VaultLockGate
+            status={lockStatus}
+            onInitialize={handleInitialize}
+            onUnlock={handleUnlock}
+          />
+        ) : !compact ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div className="lg:col-span-5">
               <VaultPanel
@@ -169,6 +229,24 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
       <McpSetupModal
         open={mcpModalOpen}
         onClose={() => setMcpModalOpen(false)}
+      />
+
+      <VaultSecurityModal
+        open={securityModalOpen}
+        onClose={() => setSecurityModalOpen(false)}
+        status={lockStatus}
+        onSetIdleTimeout={(ms) => {
+          backendRegistry.getBackend().setIdleTimeoutMs(ms);
+          refreshState();
+        }}
+        onChangePassword={async (oldPw, newPw) => {
+          await backendRegistry.getBackend().changeMasterPassword(oldPw, newPw);
+          await refreshState();
+        }}
+        onRotateDek={async (pw) => {
+          await backendRegistry.getBackend().rotateDek(pw);
+          await refreshState();
+        }}
       />
 
       <VaultBackendModal

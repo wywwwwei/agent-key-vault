@@ -13,7 +13,7 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
 **Agent Key Vault** 把密钥保管与 AI 规划隔离：
 1. **极简控制面板（凭证策略 + 审计日志）**：存入密钥、配置 `Allowed Hosts`（出站域名白名单）与路径前缀、勾选 `Read-Only (GET Only)` / `Hard-Block DELETE`、一键模拟测试规则，并实时查看每一条 `ALLOWED` / `DENIED` 记录。
 2. **AI 上下文与 MCP 返回中不包含凭证明文**：
-   - 本地模式（`local-vault`）使用 **AES-256-GCM** 加密存储密钥，外部接入模式可同步至 Terminal 3。
+   - 本地模式（`local-vault`）采用 **DEK/KEK 信封加密**：每条 Secret 由随机 256 位 **DEK**（`AES-256-GCM`，每条独立 12 字节 Nonce）加密，DEK 再由 **KEK** 包装（`wrappedDek`）。macOS 默认将 KEK 存入系统钥匙串（`MacOsKeychainProvider`）；无系统 Keychain 时要求用户设置主密码并通过 **Argon2id**（默认）或 **scrypt** 派生 KEK（`vault.json` 永不写入明文密码、KEK 或原始 DEK）。外部接入模式可同步至 Terminal 3。
    - AI Agent 与 MCP 工具 `vault_list_capabilities` **仅可见** `{{vault.*}}` 占位符、末 4 位掩码（`last4`）与权限摘要，无法读回真实密钥。
    - `scrubResponseForAgent()` 会在上游 HTTP 响应返回给 Agent 前清洗掉精确匹配的密钥文本和常见 Token 模式。
 3. **可插拔的 `VaultBackend` 后端抽象层**：
@@ -32,14 +32,14 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
 - **Agent 直接读取原始凭据**：没有任何 UI、API 或 MCP 工具向 Agent 暴露原始密钥或密文。
 - **Agent 向未授权域名发送认证请求**：`evaluatePolicy()` 在解封密钥前严格比对 `URL.hostname` 与 `allowedHosts`，未在白名单内的请求在解封前即被拦截（`403 DENIED`）。
 - **Agent 执行删除或高风险写操作**：启用 `readOnly`（仅 `GET`/`HEAD`）或 `blockDelete` 后，`DELETE`、未授权写方法及高危路径（`/delete`、`/settings`、`/keys`、`/hooks`、`/transfer`）均在解封前被拦截。
+- **Vault 文件被离线复制**：`vault.json` 仅保存 Secret 密文、AES-GCM Nonce、KDF Salt、KDF 参数、`wrappedDek` 与策略/审计元数据；仅复制 `vault.json` 无法在没有 macOS Keychain 或主密码的情况下解密任何凭证。
 
 ### 非目标与不防御范围（Out of Scope）
-- **同一操作系统用户下的恶意进程**（`local-vault` 模式）：同 UID 进程可读取 `~/.agent-key-vault/vault.json`、浏览器存储或进程内存。
+- **同一操作系统用户下的恶意进程**（`local-vault` 模式）：同 UID 进程可读取已解锁状态下的进程内存、访问同 UID 钥匙串或修改本地文件。
 - **本机 `root` 或管理员权限攻击者**：特权攻击者可检查进程内存、读取磁盘文件、替换本地二进制或截获输入。硬件 TEE 保护的是**远端**节点内存免受云运营商窥探，无法防御已沦陷的**本地**终端。
-- **Vault 文件被离线复制（当前 `local-vault` 实现）**：当前本地实现的 AES-256-GCM 密钥（`MASTER_KEY_STORAGE_KEY`）与密文保存在同一个 JSON 存储中，尚未引入用户口令派生 KEK 或系统钥匙串（OS Keychain）封装；离线获取 `vault.json` 副本即可解密其中凭证。
 - **恶意浏览器扩展**：拥有主机/存储/调试权限的恶意扩展可读取页面 DOM、拦截 `fetch` 或访问扩展存储。
 - **本地依赖或构建链被篡改**：被污染的 `npm` 包、构建插件或被修改的 `dist-mcp/server.mjs` 运行在同一信任边界内，可直接绕过策略或窃取解封密钥。
-- **无外部锚定的本地单机防整链重签**：在 `local-vault` 模式下签名私钥（`SIGNER_STORAGE_KEY`）同样位于本地存储中；拥有本地写权限的攻击者可读取私钥并重签整条链，除非你与先前导出到本机之外的 JSON 存证 / 头部哈希进行比对。
+- **无外部锚定的本地单机防整链重签**：在 `local-vault` 模式下，签名私钥由 DEK 包装后保存在 `vault.json` 内；一旦保险箱处于解锁状态（或攻击者掌握主密码/同 UID Keychain 权限），即可解封私钥并重签整条链，除非你与先前导出到本机之外的 JSON 存证 / 头部哈希进行比对。
 
 ---
 
@@ -78,9 +78,23 @@ cd agent-key-vault
 npm install
 npm run dev
 ```
-- 打开双栏极简控制面板：左侧 **Credentials & Domain Policies（凭证与域名策略）**，右侧 **Access & Denial Audit Log（放行与拦截审计日志）**。
-- 通过 `npm run dev`（或 `npm run preview`）启动时，内置 Vite 本地桥接插件（`/__vault_store`）会自动读写 `~/.agent-key-vault/vault.json`——与本地 MCP Server 共享同一份数据，并每 2.5 秒自动刷新审计日志。
+- 打开双栏极简控制面板（受 **锁定 / 解锁门禁** 保护）：左侧 **Credentials & Domain Policies（凭证与域名策略）**，右侧 **Access & Denial Audit Log（放行与拦截审计日志）**。
+  - macOS 默认使用系统 **Keychain** 保存 KEK；无系统 Keychain 时（Windows Credential Manager 与 Linux Secret Service 已预留接口并计划支持）要求设置 **Master Password**（默认 Argon2id，可选 scrypt）。
+  - 顶部栏提供 **Lock** 与 **Keys** 按钮，支持手动锁定、**空闲自动锁定**、**修改主密码**（仅重包装 DEK，无需重加密每条 Secret）以及 **DEK 轮换**。
+- 通过 `npm run dev`（或 `npm run preview`）启动时，内置 Vite 本地桥接插件（`/__vault_store` 与 `/__vault_keychain`）会自动读写 `~/.agent-key-vault/vault.json`——与本地 MCP Server 共享同一份数据，并每 2.5 秒自动刷新审计日志。
 - 点击 **Add Secret** 添加任意 API Key / Token，配置 **Allowed Hosts** 与 **Allowed Path Prefixes**，点击卡片上的 **Test Rule** 可用 `Dry-Run Mode` 一键验证 `GET` / `DELETE` / 恶意域名外发拦截效果。
+
+### 2. Vault CLI（`lock`、`unlock`、`passwd`、`rotate-dek`）
+构建并运行 Vault CLI（`dist-cli/vault.mjs`）：
+```bash
+npm run build:cli
+node dist-cli/vault.mjs status
+node dist-cli/vault.mjs init              # macOS 默认使用 Keychain，或指定 --password
+node dist-cli/vault.mjs unlock
+node dist-cli/vault.mjs lock
+node dist-cli/vault.mjs passwd            # 修改主密码（仅重包装 DEK）
+node dist-cli/vault.mjs rotate-dek        # 轮换 DEK 并用新 Nonce 重加密全部 Secret
+```
 
 ### 2. 配置本地 MCP Server（接入 Cursor / Claude Desktop / Antigravity 等）
 构建独立的 MCP Server 产物：
@@ -101,7 +115,7 @@ npm run build:mcp
   }
 }
 ```
-> **可选 — 让 MCP 连接 Terminal 3**：在 `env` 中传入 `T3N_ENV=testnet`、`T3N_ETH_KEY=0x...`（以及可选的 `T3N_ORG_DID=did:t3n:...`），MCP 启动时会自动完成 Terminal 3 认证。
+> **可选 — 主密码解锁 MCP 与 Terminal 3**：若你使用主密码模式（非 macOS Keychain），可在 `env` 中传入 `AGENT_VAULT_PASSWORD` 让 MCP Server 启动时自动解锁；若需连接 Terminal 3，在 `env` 中传入 `T3N_ENV=testnet`、`T3N_ETH_KEY=0x...`（以及可选的 `T3N_ORG_DID=did:t3n:...`）。
 
 #### 暴露给 Agent 的 MCP 工具
 - `vault_list_capabilities`：列出凭证 ID、`{{vault.*}}` 占位符、允许的域名、路径前缀与权限摘要（无明文）。
@@ -129,7 +143,7 @@ npm run build:ext
 # 运行全部单元测试（策略引擎、审计账本、代理隔离、Backend 抽象层、MCP Server）
 npm test
 
-# 构建全部产物：Web 控制面板 (dist/)、Chrome 插件 (dist-extension/)、MCP Server (dist-mcp/)
+# 构建全部产物：Web 控制面板 (dist/)、Chrome 插件 (dist-extension/)、MCP Server (dist-mcp/)、CLI (dist-cli/)
 npm run build:all
 ```
 
@@ -142,18 +156,22 @@ npm run build:all
 ├── contracts/vault-proxy/          # T3N Wasmtime TEE 合约参考实现 (Rust + WIT)
 ├── public/manifest.json            # Chrome Extension Manifest V3 配置（通用 HTTPS + Egress 白名单门禁）
 ├── src/
+│   ├── cli/
+│   │   └── vaultCli.ts             # Vault CLI（status, init, lock, unlock, passwd, rotate-dek）
 │   ├── core/
-│   │   ├── crypto.ts               # AES-256-GCM 密封、确定性 SHA-256、ECDSA P-256
+│   │   ├── crypto.ts               # DEK/KEK 包装、Argon2id/scrypt KDF、AES-256-GCM、ECDSA P-256
+│   │   ├── keychainTypes.ts        # 浏览器安全 KeychainProvider 接口与 Vite 桥接适配
+│   │   ├── nodeKeychain.ts         # macOS Keychain 实现与 Windows/Linux 预留桩
 │   │   ├── storage.ts              # 统一存储适配（Chrome storage / 本地文件桥 / localStorage）
-│   │   ├── fileStore.ts            # Node 本地文件存储 (~/.agent-key-vault/vault.json)
+│   │   ├── fileStore.ts            # 原子化 Node 本地文件存储 (~/.agent-key-vault/vault.json)
 │   │   ├── policyEngine.ts         # 只读不删、禁 DELETE、Egress 域名白名单、路径前缀、频控
 │   │   ├── auditLedger.ts          # 哈希链 + 签名审计账本与编辑检测演练
 │   │   ├── t3nAdapter.ts           # @terminal3/t3n-sdk 客户端、Quote 验签与响应脱敏
-│   │   ├── enclaveVault.ts         # 核心凭证保险箱与占位符 HTTP 代理
+│   │   ├── enclaveVault.ts         # 核心信封加密凭证保险箱与占位符 HTTP 代理
 │   │   └── vaultBackend.ts         # VaultBackend 抽象层（local-vault / t3-remote-unattested / t3-hardware-tee）
 │   ├── mcp/
 │   │   ├── handler.ts              # MCP JSON-RPC 2.0 工具路由
 │   │   └── server.ts               # Stdio MCP Server 入口
-│   └── components/                 # TopBar、VaultPanel、AuditLogPanel、各类弹窗
-└── tests/                          # Vitest 测试套件
+│   └── components/                 # TopBar、VaultPanel、AuditLogPanel、VaultLockGate、VaultSecurityModal 等
+└── tests/                          # Vitest 测试套件（含 envelopeLifecycle.test.ts）
 ```

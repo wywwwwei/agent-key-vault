@@ -13,7 +13,7 @@ AI Agents need to call third-party APIs and internal services—but placing raw 
 **Agent Key Vault** separates AI planning from secret injection and policy enforcement:
 1. **Control Plane UI (Credentials + Audit Log)**: Store keys, configure allowed domains (`Egress Allowlist`) and path prefixes, toggle `Read-Only (GET Only)` / `Hard-Block DELETE`, dry-run test rules in 1 click, and inspect every `ALLOWED` / `DENIED` attempt.
 2. **No Plaintext in AI Context or MCP Tool Responses**:
-   - Secrets are sealed locally with **AES-256-GCM** (`local-vault`) or optionally synced to a remote Terminal 3 backend.
+   - Secrets are sealed locally using **DEK/KEK envelope encryption** (`local-vault`): each secret is encrypted with a random 256-bit **DEK** (`AES-256-GCM`, unique 12-byte nonce), and the DEK is wrapped (`wrappedDek`) by a **KEK** stored in **macOS Keychain** (default on macOS) or derived from a Master Password via **Argon2id** (default) / **scrypt** (`vault.json` never stores plaintext passwords, KEKs, or raw DEKs). Secrets can also be synced to a remote Terminal 3 backend.
    - AI Agents and MCP `vault_list_capabilities` receive **only** `{{vault.*}}` placeholders, `last4` character tails, and policy summaries—never raw secrets.
    - `scrubResponseForAgent()` redacts exact secret matches and common token patterns from upstream HTTP responses before returning text to the Agent.
 3. **Pluggable `VaultBackend` Abstraction**:
@@ -32,14 +32,14 @@ For the full threat analysis, see **[SECURITY_MODEL.md](./SECURITY_MODEL.md)**.
 - **Agent directly reading raw credentials**: No UI view, API, or MCP tool returns raw secret values or ciphertext to the Agent.
 - **Agent sending authenticated requests to unauthorized hosts**: `evaluatePolicy()` verifies exact `URL.hostname` against `allowedHosts` before unsealing any secret.
 - **Agent executing `DELETE` or high-risk write requests**: `readOnly` (`GET`/`HEAD` only), `blockDelete`, `blockedPathPatterns` (`/delete`, `/settings`, `/keys`, `/hooks`, `/transfer`), and `allowedPathPrefixes` reject unauthorized requests (`403 DENIED`) before secret unsealing.
+- **Offline copy of `vault.json`**: `vault.json` stores only Secret ciphertexts, AES-GCM nonces, KDF salt/parameters, `wrappedDek`, and policy/audit metadata—without the macOS Keychain KEK or Master Password, an offline copy cannot be decrypted.
 
 ### Non-Goals / Out of Scope (What It Does NOT Defend Against)
-- **Malicious process under the same OS user** (in `local-vault` mode): Same-UID processes can read `~/.agent-key-vault/vault.json`, browser storage, or process memory.
+- **Malicious process under the same OS user** (in `local-vault` mode): Same-UID processes can read unlocked process memory, access same-UID Keychain items, or modify local files.
 - **Local `root` or Administrator attackers**: Privileged local attackers can inspect memory, read files, replace binaries, or intercept inputs. Hardware TEEs protect *remote* node memory from cloud operators, not a compromised *local* endpoint.
-- **Offline copy of the Vault file (`vault.json` / browser storage)**: In the current `local-vault` implementation, the AES-256-GCM key (`MASTER_KEY_STORAGE_KEY`) and ciphertext are stored in the same JSON store without passphrase KEK wrapping or OS Keychain sealing. Anyone obtaining an offline copy of `vault.json` can decrypt stored secrets.
 - **Malicious browser extensions**: Extensions with host/storage/debugging permissions can read page state or intercept `fetch`.
 - **Tampered local dependencies or build chain**: Compromised `npm` packages, bundler plugins, or modified `dist-mcp/server.mjs` run in the same trust boundary and can bypass policy checks.
-- **Standalone local audit anti-forgery without external anchoring**: Because `SIGNER_STORAGE_KEY` lives in the same local store in `local-vault` mode, a local attacker with write access could re-sign the entire chain unless you compare against an externally exported JSON proof / head hash.
+- **Standalone local audit anti-forgery without external anchoring**: In `local-vault` mode, the ECDSA signing private key is wrapped by the DEK inside `vault.json`; once unlocked (or with Keychain/Master Password access), a local attacker could unwrap it and re-sign the chain unless you compare against an externally exported JSON proof / head hash.
 
 ---
 
@@ -78,9 +78,23 @@ cd agent-key-vault
 npm install
 npm run dev
 ```
-- Opens the 2-pane Control Plane (**Credentials & Domain Policies** + **Access & Denial Audit Log**).
-- When started via `npm run dev` (or `npm run preview`), a built-in Vite local bridge (`/__vault_store`) automatically persists secrets and audit logs to `~/.agent-key-vault/vault.json`—the exact same store used by the Local MCP Server—and refreshes the Audit Log live every 2.5s.
+- Opens the 2-pane Control Plane (**Credentials & Domain Policies** + **Access & Denial Audit Log**), guarded by a **Lock / Unlock Gate**:
+  - On macOS, **System Keychain** (`MacOsKeychainProvider`) is used by default to store the KEK; when system Keychain is unavailable (Windows Credential Manager & Linux Secret Service are planned; falls back cleanly), you set a **Master Password** (Argon2id by default, or scrypt).
+  - Supports **Lock**, **Idle Auto-Lock**, **Change Master Password** (re-wraps DEK only without re-encrypting every secret), and **Rotate DEK** from the header **Lock** / **Keys** controls.
+- When started via `npm run dev` (or `npm run preview`), a built-in Vite local bridge (`/__vault_store` and `/__vault_keychain`) automatically persists the encrypted envelope to `~/.agent-key-vault/vault.json`—the exact same store used by the Local MCP Server—and refreshes the Audit Log live every 2.5s.
 - Click **Add Secret** to store any API key or token, customize **Allowed Hosts** and **Allowed Path Prefixes**, and use **Test Rule** on any credential card to dry-run `GET` / `DELETE` / exfiltration requests.
+
+### 2. Vault CLI (`lock`, `unlock`, `passwd`, `rotate-dek`)
+Build and run the Vault CLI (`dist-cli/vault.mjs`):
+```bash
+npm run build:cli
+node dist-cli/vault.mjs status
+node dist-cli/vault.mjs init              # Uses macOS Keychain if available, or --password
+node dist-cli/vault.mjs unlock
+node dist-cli/vault.mjs lock
+node dist-cli/vault.mjs passwd            # Change master password (re-wraps DEK only)
+node dist-cli/vault.mjs rotate-dek        # Rotate DEK & re-encrypt all secrets with fresh nonces
+```
 
 ### 2. Local MCP Server (For Cursor, Claude Desktop, Antigravity, etc.)
 Build the standalone MCP server bundle:
@@ -101,7 +115,7 @@ This outputs `dist-mcp/server.mjs`. Add it to your MCP client configuration (e.g
   }
 }
 ```
-> **Optional — Run MCP against Terminal 3**: Pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env` to authenticate the MCP Server with Terminal 3 on startup.
+> **Optional — Password-protected MCP & Terminal 3**: If your vault uses Master Password mode instead of macOS Keychain, pass `AGENT_VAULT_PASSWORD` in `env` so the MCP server can unlock at startup. To connect to Terminal 3, pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env`.
 
 #### MCP Tools Provided
 - `vault_list_capabilities`: Returns credential IDs, `{{vault.*}}` placeholders, allowed hosts, path prefixes, and policy summaries (no plaintext).
@@ -130,7 +144,7 @@ npm run build:ext
 # Run all unit & integration tests (Policy Engine, Audit Ledger, Vault Proxy, Backend Registry, MCP Handler)
 npm test
 
-# Build Web Control Plane (dist/), Chrome Extension (dist-extension/), and MCP Server (dist-mcp/)
+# Build Web Control Plane (dist/), Chrome Extension (dist-extension/), MCP Server (dist-mcp/), and CLI (dist-cli/)
 npm run build:all
 ```
 
@@ -143,18 +157,22 @@ npm run build:all
 ├── contracts/vault-proxy/          # Reference T3N Wasmtime TEE contract (Rust + WIT)
 ├── public/manifest.json            # Chrome Extension Manifest V3 (general HTTPS gated by Egress Allowlist)
 ├── src/
+│   ├── cli/
+│   │   └── vaultCli.ts             # Vault CLI (status, init, lock, unlock, passwd, rotate-dek)
 │   ├── core/
-│   │   ├── crypto.ts               # AES-256-GCM sealing, canonical SHA-256, ECDSA P-256
+│   │   ├── crypto.ts               # DEK/KEK wrapping, Argon2id/scrypt KDF, AES-256-GCM, ECDSA P-256
+│   │   ├── keychainTypes.ts        # Browser-safe KeychainProvider & Vite bridge adapter
+│   │   ├── nodeKeychain.ts         # macOS Keychain provider + Windows/Linux stubs
 │   │   ├── storage.ts              # Unified storage (Chrome storage / Local file bridge / localStorage)
-│   │   ├── fileStore.ts            # Node file store (~/.agent-key-vault/vault.json)
+│   │   ├── fileStore.ts            # Atomic Node file store (~/.agent-key-vault/vault.json)
 │   │   ├── policyEngine.ts         # Read-Only, Hard-Block DELETE, Egress Allowlist, path prefix, rate limit
 │   │   ├── auditLedger.ts          # Hash-chained & signed audit ledger + edit-detection simulation
 │   │   ├── t3nAdapter.ts           # @terminal3/t3n-sdk client, quote verification & response scrubbing
-│   │   ├── enclaveVault.ts         # Core Secret Vault & placeholder HTTP proxy
+│   │   ├── enclaveVault.ts         # Core Envelope-Encrypted Secret Vault & placeholder HTTP proxy
 │   │   └── vaultBackend.ts         # VaultBackend abstraction (local-vault / t3-remote-unattested / t3-hardware-tee)
 │   ├── mcp/
 │   │   ├── handler.ts              # MCP JSON-RPC 2.0 tool router
 │   │   └── server.ts               # Stdio MCP Server entrypoint
-│   └── components/                 # TopBar, VaultPanel, AuditLogPanel, Modals (Add, Test Rule, MCP, Backend)
-└── tests/                          # Vitest test suite
+│   └── components/                 # TopBar, VaultPanel, AuditLogPanel, VaultLockGate, VaultSecurityModal, etc.
+└── tests/                          # Vitest test suite (including envelopeLifecycle.test.ts)
 ```

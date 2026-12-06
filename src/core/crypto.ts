@@ -1,8 +1,21 @@
+import { argon2idAsync } from "@noble/hashes/argon2.js";
+import { scryptAsync } from "@noble/hashes/scrypt.js";
+
 function getSubtle(): SubtleCrypto {
   if (!globalThis.crypto?.subtle) {
     throw new Error("WebCrypto SubtleCrypto is unavailable in this environment");
   }
   return globalThis.crypto.subtle;
+}
+
+export function randomBytes(length: number): Uint8Array {
+  return globalThis.crypto.getRandomValues(new Uint8Array(length));
+}
+
+export function zeroizeBytes(bytes: Uint8Array | null | undefined): void {
+  if (bytes) {
+    bytes.fill(0);
+  }
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -58,55 +71,138 @@ export async function sha256Hex(input: string): Promise<string> {
   return bytesToHex(new Uint8Array(digest));
 }
 
-export async function generateAesMasterKey(): Promise<CryptoKey> {
-  return getSubtle().generateKey(
+export interface Argon2idParams {
+  t: number;
+  m: number;
+  p: number;
+  dkLen: number;
+}
+
+export interface ScryptParams {
+  N: number;
+  r: number;
+  p: number;
+  dkLen: number;
+}
+
+export const DEFAULT_ARGON2ID_PARAMS: Argon2idParams = {
+  t: 3,
+  m: 32768,
+  p: 1,
+  dkLen: 32,
+};
+
+export const DEFAULT_SCRYPT_PARAMS: ScryptParams = {
+  N: 16384,
+  r: 8,
+  p: 1,
+  dkLen: 32,
+};
+
+export async function deriveKekArgon2id(
+  password: string,
+  salt: Uint8Array,
+  params: Argon2idParams = DEFAULT_ARGON2ID_PARAMS
+): Promise<Uint8Array> {
+  return argon2idAsync(password, salt, {
+    t: params.t,
+    m: params.m,
+    p: params.p,
+    dkLen: params.dkLen,
+  });
+}
+
+export async function deriveKekScrypt(
+  password: string,
+  salt: Uint8Array,
+  params: ScryptParams = DEFAULT_SCRYPT_PARAMS
+): Promise<Uint8Array> {
+  return scryptAsync(password, salt, {
+    N: params.N,
+    r: params.r,
+    p: params.p,
+    dkLen: params.dkLen,
+  });
+}
+
+export async function importAesKeyFromRawBytes(rawKey: Uint8Array): Promise<CryptoKey> {
+  if (rawKey.byteLength !== 32) {
+    throw new Error(`Invalid AES-256 key length: expected 32 bytes, got ${rawKey.byteLength}`);
+  }
+  return getSubtle().importKey(
+    "raw",
+    toArrayBuffer(rawKey),
     { name: "AES-GCM", length: 256 },
-    true,
+    false,
     ["encrypt", "decrypt"]
   );
 }
 
-export async function exportAesKeyJwk(key: CryptoKey): Promise<JsonWebKey> {
-  return getSubtle().exportKey("jwk", key);
+export async function sealBytesWithAesGcm(
+  key: CryptoKey,
+  plaintextBytes: Uint8Array
+): Promise<{ ciphertextB64: string; nonceB64: string }> {
+  const nonce = randomBytes(12);
+  const cipherBuffer = await getSubtle().encrypt(
+    { name: "AES-GCM", iv: toArrayBuffer(nonce) },
+    key,
+    toArrayBuffer(plaintextBytes)
+  );
+  return {
+    ciphertextB64: bytesToBase64(new Uint8Array(cipherBuffer)),
+    nonceB64: bytesToBase64(nonce),
+  };
 }
 
-export async function importAesKeyJwk(jwk: JsonWebKey): Promise<CryptoKey> {
-  return getSubtle().importKey("jwk", jwk, { name: "AES-GCM", length: 256 }, true, [
-    "encrypt",
-    "decrypt",
-  ]);
+export async function unsealBytesWithAesGcm(
+  key: CryptoKey,
+  ciphertextB64: string,
+  nonceB64: string
+): Promise<Uint8Array> {
+  const nonce = base64ToBytes(nonceB64);
+  if (nonce.byteLength !== 12) {
+    throw new Error(`Invalid AES-GCM nonce length: expected 12 bytes, got ${nonce.byteLength}`);
+  }
+  const cipherBytes = base64ToBytes(ciphertextB64);
+  const plainBuffer = await getSubtle().decrypt(
+    { name: "AES-GCM", iv: toArrayBuffer(nonce) },
+    key,
+    toArrayBuffer(cipherBytes)
+  );
+  return new Uint8Array(plainBuffer);
 }
 
 export async function sealWithAesGcm(
   key: CryptoKey,
   plaintext: string
-): Promise<{ ciphertextB64: string; ivB64: string }> {
-  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+): Promise<{ ciphertextB64: string; nonceB64: string }> {
   const encoded = new TextEncoder().encode(plaintext);
-  const cipherBuffer = await getSubtle().encrypt(
-    { name: "AES-GCM", iv: toArrayBuffer(iv) },
-    key,
-    toArrayBuffer(encoded)
-  );
-  return {
-    ciphertextB64: bytesToBase64(new Uint8Array(cipherBuffer)),
-    ivB64: bytesToBase64(iv),
-  };
+  return sealBytesWithAesGcm(key, encoded);
 }
 
 export async function unsealWithAesGcm(
   key: CryptoKey,
   ciphertextB64: string,
-  ivB64: string
+  nonceB64: string
 ): Promise<string> {
-  const iv = base64ToBytes(ivB64);
-  const cipherBytes = base64ToBytes(ciphertextB64);
-  const plainBuffer = await getSubtle().decrypt(
-    { name: "AES-GCM", iv: toArrayBuffer(iv) },
-    key,
-    toArrayBuffer(cipherBytes)
-  );
-  return new TextDecoder().decode(plainBuffer);
+  const plainBytes = await unsealBytesWithAesGcm(key, ciphertextB64, nonceB64);
+  return new TextDecoder().decode(plainBytes);
+}
+
+export async function wrapDekWithKek(
+  kekBytes: Uint8Array,
+  dekBytes: Uint8Array
+): Promise<{ ciphertextB64: string; nonceB64: string }> {
+  const kek = await importAesKeyFromRawBytes(kekBytes);
+  return sealBytesWithAesGcm(kek, dekBytes);
+}
+
+export async function unwrapDekWithKek(
+  kekBytes: Uint8Array,
+  wrapped: { ciphertextB64: string; nonceB64: string }
+): Promise<Uint8Array> {
+  const kek = await importAesKeyFromRawBytes(kekBytes);
+  return unsealBytesWithAesGcm(kek, wrapped.ciphertextB64, wrapped.nonceB64);
 }
 
 export interface EnclaveSigningIdentity {

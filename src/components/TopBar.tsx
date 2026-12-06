@@ -5,9 +5,12 @@ import {
   Globe,
   HardDrive,
   KeyRound,
+  Lock,
+  Settings,
   ShieldCheck,
   Terminal,
 } from "lucide-react";
+import { VaultLockStatus } from "../core/types";
 import { VaultBackendStatus } from "../core/vaultBackend";
 
 export type ActiveTab = "vault" | "audit";
@@ -16,6 +19,7 @@ interface TopBarProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   backendStatus: VaultBackendStatus;
+  lockStatus: VaultLockStatus;
   secretCount: number;
   auditCount: number;
   deniedCount: number;
@@ -23,12 +27,15 @@ interface TopBarProps {
   activeHost?: string;
   onOpenBackendModal: () => void;
   onOpenMcpModal: () => void;
+  onOpenSecurityModal: () => void;
+  onLockVault: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onSelectTab,
   backendStatus,
+  lockStatus,
   secretCount,
   auditCount,
   deniedCount,
@@ -36,6 +43,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeHost,
   onOpenBackendModal,
   onOpenMcpModal,
+  onOpenSecurityModal,
+  onLockVault,
 }) => {
   const isAttestedTee = backendStatus.hardwareTeeAttested && backendStatus.connected;
   const isT3Remote = backendStatus.kind === "t3-cloud" && backendStatus.connected;
@@ -73,6 +82,30 @@ export const TopBar: React.FC<TopBarProps> = ({
               <Globe className="w-3 h-3 text-sky-400" />
               {activeHost}
             </span>
+          )}
+
+          {lockStatus.initialized && !lockStatus.locked && (
+            <>
+              <button
+                type="button"
+                onClick={onOpenSecurityModal}
+                className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg border bg-slate-900 border-slate-700 text-slate-200 hover:border-slate-500 transition-colors"
+                title="Change Master Password, Rotate DEK, Idle Auto-Lock"
+              >
+                <Settings className="w-3.5 h-3.5 text-slate-400" />
+                <span>Keys</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onLockVault}
+                className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg border bg-slate-900 border-slate-700 text-amber-300 hover:border-amber-500/40 transition-colors"
+                title="Lock Vault and zero in-memory DEK"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Lock</span>
+              </button>
+            </>
           )}
 
           <button
@@ -116,7 +149,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Compact mode tab bar (Chrome Extension or mobile) */}
-      {compact && (
+      {compact && lockStatus.initialized && !lockStatus.locked && (
         <div className="max-w-7xl mx-auto px-3 pb-2 flex items-center gap-1.5">
           <button
             type="button"

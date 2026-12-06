@@ -3,7 +3,9 @@ import {
   EnclaveHttpRequest,
   EnclaveHttpResponse,
   EnclaveVault,
+  EnclaveVaultOptions,
   RedactedSecretView,
+  VaultInitOptions,
 } from "./enclaveVault";
 import { KeyValueStore, unifiedStorage } from "./storage";
 import {
@@ -21,6 +23,7 @@ import {
   ServiceKind,
   T3nConnectionState,
   T3nEnvironment,
+  VaultLockStatus,
 } from "./types";
 
 export type VaultBackendKind = "local-vault" | "t3-cloud";
@@ -46,12 +49,19 @@ export interface VaultBackendStatus {
 
 /**
  * Abstract Vault Backend interface decoupling secret storage, policy execution,
- * and audit logging from the underlying provider (Local Software Vault vs.
- * Terminal 3 Remote / Attested Hardware TEE).
+ * key lifecycle (init/lock/unlock/passwd/rotate-dek), and audit logging from the
+ * underlying provider (Local Software Vault vs. Terminal 3 Remote / Hardware TEE).
  */
 export interface VaultBackend {
   readonly kind: VaultBackendKind;
   getStatus(): VaultBackendStatus;
+  getLockStatus(): Promise<VaultLockStatus>;
+  initializeVault(options?: VaultInitOptions): Promise<VaultLockStatus>;
+  unlockVault(password?: string): Promise<VaultLockStatus>;
+  lockVault(): void;
+  setIdleTimeoutMs(ms: number): void;
+  changeMasterPassword(oldPassword: string, newPassword: string): Promise<void>;
+  rotateDek(password?: string): Promise<void>;
   listSecrets(): Promise<RedactedSecretView[]>;
   getCapabilities(): Promise<PlannerCapability[]>;
   addSecret(input: AddSecretInput): Promise<RedactedSecretView>;
@@ -73,11 +83,11 @@ class BaseVaultBackend implements VaultBackend {
 
   constructor(
     kind: VaultBackendKind,
-    store: KeyValueStore = unifiedStorage,
+    vault: EnclaveVault,
     t3nState?: T3nConnectionState
   ) {
     this.kind = kind;
-    this.vault = new EnclaveVault(store);
+    this.vault = vault;
     this.t3nState = t3nState ?? {
       connected: false,
       environment: "testnet",
@@ -114,7 +124,7 @@ class BaseVaultBackend implements VaultBackend {
       return {
         kind: "t3-cloud",
         executionMode: mode,
-        label: `T3 Remote (Unattested)`,
+        label: "T3 Remote (Unattested)",
         subtitle:
           this.t3nState.attestationSummary ||
           "Connected to T3N node without verified hardware quote (NOT verified TEE)",
@@ -127,11 +137,39 @@ class BaseVaultBackend implements VaultBackend {
       kind: "local-vault",
       executionMode: "local-vault",
       label: "Local Vault",
-      subtitle: "Local software vault (AES-256-GCM + ECDSA P-256) · Not a hardware TEE",
+      subtitle: "Local software vault (Envelope DEK/KEK + ECDSA P-256) · Not a hardware TEE",
       connected: true,
       hardwareTeeAttested: false,
       t3nState: this.t3nState,
     };
+  }
+
+  getLockStatus(): Promise<VaultLockStatus> {
+    return this.vault.getStatus();
+  }
+
+  initializeVault(options?: VaultInitOptions): Promise<VaultLockStatus> {
+    return this.vault.initialize(options);
+  }
+
+  unlockVault(password?: string): Promise<VaultLockStatus> {
+    return this.vault.unlock(password);
+  }
+
+  lockVault(): void {
+    this.vault.lock();
+  }
+
+  setIdleTimeoutMs(ms: number): void {
+    this.vault.setIdleTimeoutMs(ms);
+  }
+
+  changeMasterPassword(oldPassword: string, newPassword: string): Promise<void> {
+    return this.vault.changeMasterPassword(oldPassword, newPassword);
+  }
+
+  rotateDek(password?: string): Promise<void> {
+    return this.vault.rotateDek(password);
   }
 
   listSecrets(): Promise<RedactedSecretView[]> {
@@ -178,14 +216,29 @@ class BaseVaultBackend implements VaultBackend {
 }
 
 export class LocalVaultBackend extends BaseVaultBackend {
-  constructor(store: KeyValueStore = unifiedStorage) {
-    super("local-vault", store);
+  constructor(
+    storeOrVault: KeyValueStore | EnclaveVault = unifiedStorage,
+    options?: EnclaveVaultOptions
+  ) {
+    const vault =
+      storeOrVault instanceof EnclaveVault
+        ? storeOrVault
+        : new EnclaveVault(storeOrVault, options);
+    super("local-vault", vault);
   }
 }
 
 export class T3CloudEnclaveBackend extends BaseVaultBackend {
-  constructor(store: KeyValueStore = unifiedStorage, t3nState?: T3nConnectionState) {
-    super("t3-cloud", store, t3nState);
+  constructor(
+    storeOrVault: KeyValueStore | EnclaveVault = unifiedStorage,
+    t3nState?: T3nConnectionState,
+    options?: EnclaveVaultOptions
+  ) {
+    const vault =
+      storeOrVault instanceof EnclaveVault
+        ? storeOrVault
+        : new EnclaveVault(storeOrVault, options);
+    super("t3-cloud", vault, t3nState);
   }
 
   updateT3nState(next: T3nConnectionState): void {
@@ -195,15 +248,19 @@ export class T3CloudEnclaveBackend extends BaseVaultBackend {
 
 /**
  * Coordinates switching between the default Local Vault backend and the
- * external Terminal 3 (T3N) backend without changing callers.
+ * external Terminal 3 (T3N) backend while preserving the active unlocked
+ * EnclaveVault session across backend switches.
  */
 export class VaultBackendRegistry {
-  private readonly store: KeyValueStore;
+  private readonly sharedVault: EnclaveVault;
   private activeBackend: VaultBackend;
 
-  constructor(store: KeyValueStore = unifiedStorage) {
-    this.store = store;
-    this.activeBackend = new LocalVaultBackend(store);
+  constructor(
+    store: KeyValueStore = unifiedStorage,
+    options: EnclaveVaultOptions = {}
+  ) {
+    this.sharedVault = new EnclaveVault(store, options);
+    this.activeBackend = new LocalVaultBackend(this.sharedVault);
   }
 
   getBackend(): VaultBackend {
@@ -212,14 +269,14 @@ export class VaultBackendRegistry {
 
   switchToLocal(): VaultBackend {
     disconnectT3nSession();
-    this.activeBackend = new LocalVaultBackend(this.store);
+    this.activeBackend = new LocalVaultBackend(this.sharedVault);
     return this.activeBackend;
   }
 
   async probeT3n(env: T3nEnvironment, customUrl?: string): Promise<T3nConnectionState> {
     const state = await probeT3nEnclave(env, customUrl);
     if (state.connected) {
-      this.activeBackend = new T3CloudEnclaveBackend(this.store, state);
+      this.activeBackend = new T3CloudEnclaveBackend(this.sharedVault, state);
     }
     return state;
   }
@@ -231,7 +288,7 @@ export class VaultBackendRegistry {
     orgDid?: string;
   }): Promise<T3nConnectionState> {
     const state = await connectT3nWithPrivateKey(params);
-    this.activeBackend = new T3CloudEnclaveBackend(this.store, state);
+    this.activeBackend = new T3CloudEnclaveBackend(this.sharedVault, state);
     return state;
   }
 
@@ -241,7 +298,7 @@ export class VaultBackendRegistry {
     customUrl?: string;
   }): Promise<T3nConnectionState> {
     const state = await verifyT3nAgentApiKey(params);
-    this.activeBackend = new T3CloudEnclaveBackend(this.store, state);
+    this.activeBackend = new T3CloudEnclaveBackend(this.sharedVault, state);
     return state;
   }
 }

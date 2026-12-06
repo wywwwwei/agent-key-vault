@@ -1,7 +1,11 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import { EnclaveVault } from "../src/core/enclaveVault";
+import { MemoryKeychainProvider } from "../src/core/keychainTypes";
 import { clearRateLimitWindow, defaultPolicyForService } from "../src/core/policyEngine";
 import { createMemoryStore } from "../src/core/storage";
+import { VaultLockedError } from "../src/core/types";
+
+const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
 describe("EnclaveVault", () => {
   beforeEach(() => {
@@ -9,7 +13,12 @@ describe("EnclaveVault", () => {
   });
 
   it("never exposes plaintext secret in listSecrets or getPlannerCapabilities", async () => {
-    const vault = new EnclaveVault(createMemoryStore());
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "keychain" });
+
     const secret = "ghp_SuperSecretTokenValue1234567890";
     const view = await vault.addSecret({
       name: "Work GitHub",
@@ -28,8 +37,13 @@ describe("EnclaveVault", () => {
     expect(JSON.stringify(caps)).not.toContain(secret);
   });
 
-  it("injects secret inside enclave, scrubs echoed secrets from upstream response, and logs audit", async () => {
-    const vault = new EnclaveVault(createMemoryStore());
+  it("injects secret inside proxy, scrubs echoed secrets from upstream response, and logs audit", async () => {
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(false),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "password", masterPassword: "correct-password-123" });
+
     const secret = "ghp_RealTokenSecret99887766";
     const view = await vault.addSecret({
       name: "GitHub Token",
@@ -42,7 +56,6 @@ describe("EnclaveVault", () => {
     const mockFetch: typeof fetch = async (_url, init) => {
       const headers = init?.headers as Record<string, string>;
       seenAuthHeader = headers.Authorization;
-      // Simulate a badly-behaved upstream echoing the Authorization token back
       return new Response(
         JSON.stringify({ ok: true, echoedToken: secret }),
         { status: 200 }
@@ -60,19 +73,22 @@ describe("EnclaveVault", () => {
 
     expect(res.allowed).toBe(true);
     expect(seenAuthHeader).toBe(`Bearer ${secret}`);
-    // Planner trace never sees the real secret
     expect(res.trace.plannerPayload.headers.Authorization).toBe(`Bearer ${view.placeholder}`);
-    // Response returned to AI has the echoed secret scrubbed
     expect(res.sanitizedBody).not.toContain(secret);
     expect(res.sanitizedBody).toContain("REDACTED_BY_VAULT");
 
     const auditVerify = await vault.ledger.verifyChain();
     expect(auditVerify.valid).toBe(true);
-    expect(auditVerify.checkedCount).toBe(2); // 1 VAULT_SEAL + 1 ALLOWED
+    expect(auditVerify.checkedCount).toBe(3); // VAULT_INIT + VAULT_SEAL + ALLOWED
   });
 
-  it("blocks DELETE and never invokes upstream fetch", async () => {
-    const vault = new EnclaveVault(createMemoryStore());
+  it("blocks DELETE and never invokes upstream fetch, and blocks execution when locked", async () => {
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "keychain" });
+
     const view = await vault.addSecret({
       name: "GitHub Token",
       service: "github",
@@ -97,5 +113,17 @@ describe("EnclaveVault", () => {
     expect(res.allowed).toBe(false);
     expect(res.statusCode).toBe(403);
     expect(fetchCalled).toBe(false);
+
+    vault.lock();
+    await expect(
+      vault.executeWithEnclaveProxy({
+        credentialId: view.id,
+        actor: "agent:issue-triage",
+        stepTitle: "Fetch while locked",
+        method: "GET",
+        url: "https://api.github.com/repos/org/repo/issues",
+        fetchImpl: mockFetch,
+      })
+    ).rejects.toThrow(VaultLockedError);
   });
 });

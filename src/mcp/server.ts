@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { FileKeyValueStore, getDefaultVaultFilePath } from "../core/fileStore";
+import { createNodeKeychainProvider } from "../core/nodeKeychain";
 import { T3nEnvironment } from "../core/types";
 import { VaultBackendRegistry } from "../core/vaultBackend";
 import { handleMcpMessage, JsonRpcRequest } from "./handler";
@@ -7,9 +8,42 @@ import { handleMcpMessage, JsonRpcRequest } from "./handler";
 async function main() {
   const vaultPath = getDefaultVaultFilePath();
   const store = new FileKeyValueStore(vaultPath);
-  const registry = new VaultBackendRegistry(store);
+  const keychain = createNodeKeychainProvider();
+  const idleTimeoutMs = process.env.AGENT_VAULT_IDLE_MS
+    ? Number(process.env.AGENT_VAULT_IDLE_MS)
+    : undefined;
 
-  // Optional: connect automatically to T3 Cloud Enclave if env vars are supplied
+  const registry = new VaultBackendRegistry(store, {
+    keychain,
+    idleTimeoutMs: Number.isFinite(idleTimeoutMs) ? idleTimeoutMs : undefined,
+  });
+
+  const backend = registry.getBackend();
+  try {
+    const lockStatus = await backend.getLockStatus();
+    if (lockStatus.initialized) {
+      if (lockStatus.kdfAlgorithm === "os-keychain") {
+        await backend.unlockVault();
+        console.error(`[agent-key-vault-mcp] Unlocked via system keychain (${vaultPath})`);
+      } else if (process.env.AGENT_VAULT_PASSWORD) {
+        await backend.unlockVault(process.env.AGENT_VAULT_PASSWORD);
+        console.error(`[agent-key-vault-mcp] Unlocked via AGENT_VAULT_PASSWORD (${vaultPath})`);
+      } else {
+        console.error(
+          `[agent-key-vault-mcp] Vault is locked (${vaultPath}). Supply AGENT_VAULT_PASSWORD or use os-keychain mode.`
+        );
+      }
+    } else {
+      console.error(`[agent-key-vault-mcp] Vault not yet initialized (${vaultPath}).`);
+    }
+  } catch (err) {
+    console.error(
+      `[agent-key-vault-mcp] Startup unlock failed:`,
+      err instanceof Error ? err.message : err
+    );
+  }
+
+  // Optional: connect automatically to Terminal 3 if env vars are supplied
   if (process.env.T3N_ETH_KEY) {
     const env = (process.env.T3N_ENV as T3nEnvironment) || "testnet";
     try {
@@ -18,15 +52,13 @@ async function main() {
         ethPrivateKey: process.env.T3N_ETH_KEY,
         orgDid: process.env.T3N_ORG_DID,
       });
-      console.error(`[agent-key-vault-mcp] Connected to T3 Cloud Enclave (${env})`);
+      console.error(`[agent-key-vault-mcp] Connected to Terminal 3 (${env})`);
     } catch (err) {
       console.error(
         `[agent-key-vault-mcp] T3N connection failed, falling back to Local Vault:`,
         err instanceof Error ? err.message : err
       );
     }
-  } else {
-    console.error(`[agent-key-vault-mcp] Local Vault active (${vaultPath})`);
   }
 
   const rl = createInterface({
