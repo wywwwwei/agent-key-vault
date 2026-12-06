@@ -19,6 +19,7 @@ import {
   setEnvironment,
   verifyDkgAttestation,
 } from "@terminal3/t3n-sdk";
+import { bytesToBase64 } from "./crypto";
 import { T3nConnectionState, T3nEnvironment } from "./types";
 
 export interface T3nSessionHandle {
@@ -243,9 +244,14 @@ export async function syncSecretToT3nOrgVault(params: {
 }
 
 /**
- * Scrubs any accidentally echoed secrets or key material before returning
- * upstream HTTP responses back to the untrusted AI Planner context.
- * Uses @terminal3/t3n-sdk's redactSecretsFromJson + maskKeyMaterial + exact token sweep.
+ * Defense-in-depth response scrubber: strips accidentally echoed secrets (raw,
+ * JSON-escaped, URL-encoded, Base64/Base64url) before returning upstream HTTP
+ * responses to the AI Planner.
+ *
+ * NOTE: Response scrubbing is strictly a defense-in-depth layer, NOT the core
+ * security boundary (an adversarial upstream could encode or split a secret in
+ * arbitrary ways). Core security relies on never exposing raw credentials to the
+ * Agent and enforcing pre-unseal policy, Egress Allowlist, and SSRF guards.
  */
 export function scrubResponseForAgent(
   rawText: string,
@@ -254,9 +260,30 @@ export function scrubResponseForAgent(
   let scrubbed = rawText;
 
   for (const secret of knownPlaintextSecrets) {
-    if (secret && secret.length >= 6 && scrubbed.includes(secret)) {
-      const masked = maskKeyMaterial(secret);
-      scrubbed = scrubbed.split(secret).join(`[REDACTED_BY_VAULT:${masked}]`);
+    if (!secret || secret.length < 6) continue;
+    const masked = maskKeyMaterial(secret);
+    const replacement = `[REDACTED_BY_VAULT:${masked}]`;
+
+    const variants = new Set<string>([secret]);
+    const jsonEscaped = JSON.stringify(secret).slice(1, -1);
+    if (jsonEscaped && jsonEscaped.length >= 6) variants.add(jsonEscaped);
+    const slashEscaped = secret.replace(/\//g, "\\/");
+    if (slashEscaped && slashEscaped.length >= 6) variants.add(slashEscaped);
+    const urlEncoded = encodeURIComponent(secret);
+    if (urlEncoded && urlEncoded.length >= 6) variants.add(urlEncoded);
+    const uriEncoded = encodeURI(secret);
+    if (uriEncoded && uriEncoded.length >= 6) variants.add(uriEncoded);
+
+    const b64 = bytesToBase64(new TextEncoder().encode(secret));
+    if (b64 && b64.length >= 8) {
+      variants.add(b64);
+      variants.add(b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+    }
+
+    for (const variant of variants) {
+      if (scrubbed.includes(variant)) {
+        scrubbed = scrubbed.split(variant).join(replacement);
+      }
     }
   }
 

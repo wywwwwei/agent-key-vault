@@ -141,8 +141,14 @@ npm run build:ext
 ## Testing & Building
 
 ```bash
-# Run all unit & integration tests (Policy Engine, Audit Ledger, Vault Proxy, Backend Registry, MCP Handler)
+# Run all unit & integration tests (Policy Engine, SSRF/Redirect, Bridge/FileStore, Envelope, Security Regression)
 npm test
+
+# Run security regression checks (typecheck + tests + secret scan + SAST)
+npm run security:check
+
+# Run dependency vulnerability audit
+npm run audit:deps
 
 # Build Web Control Plane (dist/), Chrome Extension (dist-extension/), MCP Server (dist-mcp/), and CLI (dist-cli/)
 npm run build:all

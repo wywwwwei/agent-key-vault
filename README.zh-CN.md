@@ -140,8 +140,14 @@ npm run build:ext
 ## 测试与构建
 
 ```bash
-# 运行全部单元测试（策略引擎、审计账本、代理隔离、Backend 抽象层、MCP Server）
+# 运行全部单元测试与安全回归测试（策略引擎、SSRF/重定向、Bridge/文件锁、信封加密等）
 npm test
+
+# 运行安全回归全套检查（TypeScript 类型检查 + 测试 + Secret 扫描 + SAST 静态分析）
+npm run security:check
+
+# 运行依赖漏洞审计
+npm run audit:deps
 
 # 构建全部产物：Web 控制面板 (dist/)、Chrome 插件 (dist-extension/)、MCP Server (dist-mcp/)、CLI (dist-cli/)
 npm run build:all

@@ -314,7 +314,11 @@ export function isIpLiteral(hostname: string): boolean {
 }
 
 export function checkHostnameSsrf(rawHostname: string): SsrfCheckResult {
-  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const host = rawHostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
   if (!host) {
     return {
       allowed: false,

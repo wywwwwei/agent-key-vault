@@ -113,6 +113,45 @@ function isCommentOrLabelPath(pathname: string): boolean {
   );
 }
 
+function normalizeAllowedHost(rawHost: string): string {
+  const trimmed = rawHost.trim();
+  if (!trimmed) return "";
+  try {
+    return new URL(`https://${trimmed}`).hostname.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+function hasDangerousPathEncoding(rawPath: string): boolean {
+  // Reject encoded dots (%2e), slashes (%2f / %5c), null bytes (%00), and double-encoding (%25...)
+  return /%(?:25)*(?:2e|2f|5c|00)/i.test(rawPath);
+}
+
+function normalizePathForPolicy(rawPath: string): string {
+  let decoded = rawPath;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    } catch {
+      break;
+    }
+  }
+  const segments = decoded.split("/");
+  const stack: string[] = [];
+  for (const seg of segments) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return `/${stack.join("/")}${decoded.endsWith("/") && stack.length > 0 ? "/" : ""}`;
+}
+
 export function clearRateLimitWindow(credentialId?: string): void {
   if (credentialId) {
     rateWindowMap.delete(credentialId);
@@ -177,6 +216,30 @@ export function evaluatePolicy(
     };
   }
 
+  if (host.endsWith(".")) {
+    return {
+      allowed: false,
+      reason: `Trailing-dot FQDN hostname "${host}" is rejected to prevent allowlist bypass`,
+      ruleMatched: "HOST_TRAILING_DOT_BLOCKED",
+      method,
+      host,
+      path,
+    };
+  }
+
+  if (hasDangerousPathEncoding(path)) {
+    return {
+      allowed: false,
+      reason: `Encoded traversal or delimiter sequence rejected in path "${path}"`,
+      ruleMatched: "PATH_ENCODING_BYPASS_BLOCKED",
+      method,
+      host,
+      path,
+    };
+  }
+
+  const normalizedPath = normalizePathForPolicy(path);
+
   if (parsed.protocol !== "https:") {
     return {
       allowed: false,
@@ -184,7 +247,7 @@ export function evaluatePolicy(
       ruleMatched: "HTTPS_REQUIRED",
       method,
       host,
-      path,
+      path: normalizedPath,
     };
   }
 
@@ -195,12 +258,12 @@ export function evaluatePolicy(
       ruleMatched: "EXPIRY_CHECK",
       method,
       host,
-      path,
+      path: normalizedPath,
     };
   }
 
   if (policy.flags.enforceEgressAllowlist) {
-    const normalizedHosts = policy.allowedHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
+    const normalizedHosts = policy.allowedHosts.map(normalizeAllowedHost).filter(Boolean);
     if (!normalizedHosts.includes(host)) {
       return {
         allowed: false,
@@ -208,7 +271,7 @@ export function evaluatePolicy(
         ruleMatched: "EGRESS_ALLOWLIST",
         method,
         host,
-        path,
+        path: normalizedPath,
       };
     }
   }
@@ -221,21 +284,23 @@ export function evaluatePolicy(
         ruleMatched: "BLOCK_DELETE_METHOD",
         method,
         host,
-        path,
+        path: normalizedPath,
       };
     }
-    const lowerPath = path.toLowerCase();
-    const matchedDanger = policy.blockedPathPatterns.find((p) =>
-      p.trim() ? lowerPath.includes(p.trim().toLowerCase()) : false
-    );
+    const lowerRawPath = path.toLowerCase();
+    const lowerNormPath = normalizedPath.toLowerCase();
+    const matchedDanger = policy.blockedPathPatterns.find((p) => {
+      const needle = p.trim().toLowerCase();
+      return needle ? lowerRawPath.includes(needle) || lowerNormPath.includes(needle) : false;
+    });
     if (matchedDanger) {
       return {
         allowed: false,
-        reason: `High-Risk Path Blocked: Path "${path}" matched blocked pattern "${matchedDanger}"`,
+        reason: `High-Risk Path Blocked: Path "${normalizedPath}" matched blocked pattern "${matchedDanger}"`,
         ruleMatched: "BLOCKED_PATH_PATTERN",
         method,
         host,
-        path,
+        path: normalizedPath,
       };
     }
   }
@@ -290,17 +355,18 @@ export function evaluatePolicy(
   }
 
   if (policy.allowedPathPrefixes.length > 0) {
+    const lowerNorm = normalizedPath.toLowerCase();
     const allowed = policy.allowedPathPrefixes.some((prefix) =>
-      path.toLowerCase().startsWith(prefix.trim().toLowerCase())
+      lowerNorm.startsWith(prefix.trim().toLowerCase())
     );
     if (!allowed) {
       return {
         allowed: false,
-        reason: `Scope Denied: Path "${path}" is outside allowed prefixes [${policy.allowedPathPrefixes.join(", ")}]`,
+        reason: `Scope Denied: Path "${normalizedPath}" is outside allowed prefixes [${policy.allowedPathPrefixes.join(", ")}]`,
         ruleMatched: "PATH_PREFIX_ALLOWLIST",
         method,
         host,
-        path,
+        path: normalizedPath,
       };
     }
   }
