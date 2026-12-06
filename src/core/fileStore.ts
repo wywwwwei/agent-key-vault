@@ -1,15 +1,25 @@
 import {
+  chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { VAULT_ENVELOPE_STORAGE_KEY, type KeyValueStore } from "./storage";
-import { VaultCorruptedError } from "./types";
+import {
+  VaultCorruptedError,
+  VaultFilePermissionError,
+  VaultFileReadError,
+  VaultVersionConflictError,
+} from "./types";
 
 export { VAULT_ENVELOPE_STORAGE_KEY };
 
@@ -21,28 +31,201 @@ export function getDefaultVaultFilePath(): string {
   );
 }
 
+export interface FileStoreOptions {
+  lockTimeoutMs?: number;
+  staleLockMs?: number;
+}
+
+export interface VaultRecoveryInspection {
+  exists: boolean;
+  status: "ok" | "missing" | "corrupted" | "permission_error" | "read_error";
+  errorCode?: string;
+  errorMessage?: string;
+  rawByteLength?: number;
+  rawPreview?: string;
+}
+
+function getErrnoCode(err: unknown): string | undefined {
+  if (err && typeof err === "object" && "code" in err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = getErrnoCode(err);
+    // EPERM means process exists under another user
+    return code === "EPERM";
+  }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Atomic file-backed KeyValueStore.
- * - Writes `agent_key_vault_envelope_v2` directly as the root JSON document of `vault.json`
- *   so the file contains ONLY envelope fields (`version`, `kdf`, `wrappedDek`, `secrets`, `audit`).
- * - Uses temp-file write + atomic `renameSync` to survive interrupted writes without corrupting `vault.json`.
- * - Throws `VaultCorruptedError` if an existing file is malformed JSON (never silently resets).
+ * Hardened atomic file-backed KeyValueStore:
+ * - Enforces `0o700` directory and `0o600` file permissions.
+ * - Uses temp-file write + `fsyncSync` + atomic `renameSync` (+ best-effort dir `fsyncSync`).
+ * - Coordinates concurrent writers (Web UI bridge, MCP server, CLI) via exclusive `.lock` file + in-process mutex.
+ * - Enforces optimistic concurrency (`revision`) on `VaultEnvelopeV2` writes to prevent silent lost updates.
+ * - Distinguishes `ENOENT`, `EACCES`/`EPERM`, general I/O errors, and malformed JSON (`VaultCorruptedError`);
+ *   never silently converts read/corruption errors into an empty vault.
  */
 export class FileKeyValueStore implements KeyValueStore {
   readonly filePath: string;
+  private readonly lockPath: string;
+  private readonly lockTimeoutMs: number;
+  private readonly staleLockMs: number;
+  private inProcessQueue: Promise<void> = Promise.resolve();
 
-  constructor(filePath: string = getDefaultVaultFilePath()) {
+  constructor(
+    filePath: string = getDefaultVaultFilePath(),
+    options: FileStoreOptions = {}
+  ) {
     this.filePath = filePath;
+    this.lockPath = `${filePath}.lock`;
+    this.lockTimeoutMs = options.lockTimeoutMs ?? 5_000;
+    this.staleLockMs = options.staleLockMs ?? 15_000;
+  }
+
+  private ensureDirSecure(): string {
+    const dir = dirname(this.filePath);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // Ignore on filesystems without POSIX chmod
+    }
+    return dir;
+  }
+
+  private async withWriteLock<T>(fn: () => Promise<T> | T): Promise<T> {
+    let releaseQueue!: () => void;
+    const prev = this.inProcessQueue;
+    this.inProcessQueue = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
+
+    await prev;
+
+    try {
+      this.ensureDirSecure();
+      const deadline = Date.now() + this.lockTimeoutMs;
+      let lockToken = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      while (true) {
+        try {
+          const fd = openSync(this.lockPath, "wx", 0o600);
+          try {
+            writeFileSync(
+              fd,
+              JSON.stringify({ pid: process.pid, token: lockToken, acquiredAtMs: Date.now() }),
+              "utf8"
+            );
+            fsyncSync(fd);
+          } finally {
+            closeSync(fd);
+          }
+          break;
+        } catch (err) {
+          const code = getErrnoCode(err);
+          if (code === "EACCES" || code === "EPERM") {
+            throw new VaultFilePermissionError(
+              `Permission denied acquiring lock for vault: ${this.filePath}`
+            );
+          }
+          if (code !== "EEXIST") {
+            throw new VaultFileReadError(
+              `Failed to acquire lock for vault (${code ?? "UNKNOWN"}): ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+
+          // Check for stale lock
+          try {
+            const rawLock = readFileSync(this.lockPath, "utf8");
+            const lockMeta = JSON.parse(rawLock) as { pid?: number; acquiredAtMs?: number };
+            const ageMs =
+              typeof lockMeta.acquiredAtMs === "number"
+                ? Date.now() - lockMeta.acquiredAtMs
+                : Date.now() - statSync(this.lockPath).mtimeMs;
+            const deadPid = typeof lockMeta.pid === "number" && !isProcessAlive(lockMeta.pid);
+            if (deadPid || ageMs > this.staleLockMs) {
+              try {
+                unlinkSync(this.lockPath);
+              } catch {
+                // Another contender may have unlinked it
+              }
+              continue;
+            }
+          } catch {
+            try {
+              const ageMs = Date.now() - statSync(this.lockPath).mtimeMs;
+              if (ageMs > this.staleLockMs) {
+                unlinkSync(this.lockPath);
+                continue;
+              }
+            } catch {
+              // Lock disappeared between EEXIST and stat; retry immediately
+              continue;
+            }
+          }
+
+          if (Date.now() >= deadline) {
+            throw new VaultFileReadError(
+              `Timed out waiting for concurrent vault write lock (${this.lockTimeoutMs}ms)`
+            );
+          }
+          await sleepMs(10 + Math.floor(Math.random() * 15));
+        }
+      }
+
+      try {
+        return await fn();
+      } finally {
+        try {
+          const current = readFileSync(this.lockPath, "utf8");
+          if (current.includes(lockToken)) {
+            unlinkSync(this.lockPath);
+          }
+        } catch {
+          // Ignore if already removed
+        }
+      }
+    } finally {
+      releaseQueue();
+    }
   }
 
   private readRoot(): Record<string, unknown> | null {
-    if (!existsSync(this.filePath)) {
-      return null;
+    let raw: string;
+    try {
+      raw = readFileSync(this.filePath, "utf8");
+    } catch (err) {
+      const code = getErrnoCode(err);
+      if (code === "ENOENT") {
+        return null;
+      }
+      if (code === "EACCES" || code === "EPERM") {
+        throw new VaultFilePermissionError(
+          `Permission denied reading vault file: ${this.filePath}`
+        );
+      }
+      throw new VaultFileReadError(
+        `Failed to read vault file (${code ?? "IO_ERROR"}): ${err instanceof Error ? err.message : String(err)}`
+      );
     }
-    const raw = readFileSync(this.filePath, "utf8");
+
     if (!raw.trim()) {
       throw new VaultCorruptedError(`Vault file is empty or truncated: ${this.filePath}`);
     }
+
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -58,22 +241,98 @@ export class FileKeyValueStore implements KeyValueStore {
   }
 
   private writeAtomic(payload: unknown): void {
-    const dir = dirname(this.filePath);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dir = this.ensureDirSecure();
     const tmpPath = `${this.filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    const serialized = JSON.stringify(payload, null, 2);
+
     try {
-      writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
-        encoding: "utf8",
-        mode: 0o600,
-      });
+      const fd = openSync(tmpPath, "w", 0o600);
+      try {
+        writeFileSync(fd, serialized, "utf8");
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
       renameSync(tmpPath, this.filePath);
+      try {
+        chmodSync(this.filePath, 0o600);
+      } catch {
+        // Ignore on non-POSIX filesystems
+      }
+      // Best-effort directory fsync to make rename durable across crashes
+      try {
+        const dirFd = openSync(dir, "r");
+        try {
+          fsyncSync(dirFd);
+        } finally {
+          closeSync(dirFd);
+        }
+      } catch {
+        // Directory fsync may not be supported on all platforms/filesystems
+      }
     } catch (err) {
       try {
         if (existsSync(tmpPath)) unlinkSync(tmpPath);
       } catch {
         // Ignore cleanup failure
       }
+      const code = getErrnoCode(err);
+      if (code === "EACCES" || code === "EPERM") {
+        throw new VaultFilePermissionError(
+          `Permission denied writing vault file: ${this.filePath}`
+        );
+      }
       throw err;
+    }
+  }
+
+  async inspectRecovery(): Promise<VaultRecoveryInspection> {
+    let raw: string;
+    try {
+      raw = readFileSync(this.filePath, "utf8");
+    } catch (err) {
+      const code = getErrnoCode(err);
+      if (code === "ENOENT") {
+        return { exists: false, status: "missing" };
+      }
+      if (code === "EACCES" || code === "EPERM") {
+        return {
+          exists: true,
+          status: "permission_error",
+          errorCode: "VAULT_PERMISSION_ERROR",
+          errorMessage: `Permission denied reading vault file (${code})`,
+        };
+      }
+      return {
+        exists: true,
+        status: "read_error",
+        errorCode: "VAULT_READ_ERROR",
+        errorMessage: `Failed to read vault file (${code ?? "IO_ERROR"})`,
+      };
+    }
+
+    try {
+      if (!raw.trim()) {
+        throw new VaultCorruptedError("Vault file is empty or truncated.");
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new VaultCorruptedError("Vault file root must be a JSON object.");
+      }
+      return {
+        exists: true,
+        status: "ok",
+        rawByteLength: Buffer.byteLength(raw, "utf8"),
+      };
+    } catch (err) {
+      return {
+        exists: true,
+        status: "corrupted",
+        errorCode: "VAULT_CORRUPTED",
+        errorMessage: err instanceof Error ? err.message : "Vault JSON is corrupted",
+        rawByteLength: Buffer.byteLength(raw, "utf8"),
+        rawPreview: raw.slice(0, 512),
+      };
     }
   }
 
@@ -89,28 +348,57 @@ export class FileKeyValueStore implements KeyValueStore {
   }
 
   async setItem(key: string, value: string): Promise<void> {
-    if (key === VAULT_ENVELOPE_STORAGE_KEY) {
-      const parsed = JSON.parse(value) as Record<string, unknown>;
-      this.writeAtomic(parsed);
-      return;
-    }
+    await this.withWriteLock(async () => {
+      if (key === VAULT_ENVELOPE_STORAGE_KEY) {
+        const incoming = JSON.parse(value) as Record<string, unknown>;
+        const existing = this.readRoot();
+        if (existing) {
+          const existingRev = typeof existing.revision === "number" ? existing.revision : 0;
+          const incomingRev = typeof incoming.revision === "number" ? incoming.revision : undefined;
+          if (incomingRev !== undefined && incomingRev !== existingRev + 1) {
+            throw new VaultVersionConflictError(
+              `Vault version conflict: expected next revision ${existingRev + 1}, got ${incomingRev}.`
+            );
+          }
+          if (incomingRev === undefined) {
+            incoming.revision = existingRev + 1;
+          }
+        } else if (typeof incoming.revision !== "number") {
+          incoming.revision = 1;
+        }
 
-    const root = this.readRoot() ?? {};
-    root[key] = value;
-    this.writeAtomic(root);
+        this.writeAtomic(incoming);
+        return;
+      }
+
+      const root = this.readRoot() ?? {};
+      root[key] = value;
+      this.writeAtomic(root);
+    });
   }
 
   async removeItem(key: string): Promise<void> {
-    if (key === VAULT_ENVELOPE_STORAGE_KEY) {
-      if (existsSync(this.filePath)) {
-        unlinkSync(this.filePath);
+    await this.withWriteLock(async () => {
+      if (key === VAULT_ENVELOPE_STORAGE_KEY) {
+        try {
+          unlinkSync(this.filePath);
+        } catch (err) {
+          const code = getErrnoCode(err);
+          if (code === "ENOENT") return;
+          if (code === "EACCES" || code === "EPERM") {
+            throw new VaultFilePermissionError(
+              `Permission denied deleting vault file: ${this.filePath}`
+            );
+          }
+          throw err;
+        }
+        return;
       }
-      return;
-    }
 
-    const root = this.readRoot();
-    if (!root) return;
-    delete root[key];
-    this.writeAtomic(root);
+      const root = this.readRoot();
+      if (!root) return;
+      delete root[key];
+      this.writeAtomic(root);
+    });
   }
 }

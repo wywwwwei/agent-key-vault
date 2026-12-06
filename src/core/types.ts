@@ -88,6 +88,7 @@ export interface SealedSecretRecord {
 
 export interface VaultEnvelopeV2 {
   version: 2;
+  revision?: number;
   kdf: KdfConfig;
   wrappedDek: WrappedKeyBlob;
   secrets: SealedSecretRecord[];
@@ -107,6 +108,10 @@ export interface VaultLockStatus {
   autoLockAtMs: number | null;
   keychainAvailable: boolean;
   keychainPlatform: string;
+  corrupted?: boolean;
+  recoveryMode?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
 }
 
 export class VaultError extends Error {
@@ -150,6 +155,34 @@ export class VaultCorruptedError extends VaultError {
   constructor(message = "Vault file is corrupted or malformed.") {
     super("VAULT_CORRUPTED", message);
     this.name = "VaultCorruptedError";
+  }
+}
+
+export class VaultFileNotFoundError extends VaultError {
+  constructor(message = "Vault file does not exist.") {
+    super("VAULT_FILE_NOT_FOUND", message);
+    this.name = "VaultFileNotFoundError";
+  }
+}
+
+export class VaultFilePermissionError extends VaultError {
+  constructor(message = "Insufficient permissions to access vault file.") {
+    super("VAULT_PERMISSION_ERROR", message);
+    this.name = "VaultFilePermissionError";
+  }
+}
+
+export class VaultFileReadError extends VaultError {
+  constructor(message = "Failed to read vault file.") {
+    super("VAULT_READ_ERROR", message);
+    this.name = "VaultFileReadError";
+  }
+}
+
+export class VaultVersionConflictError extends VaultError {
+  constructor(message = "Concurrent modification detected (vault revision conflict). Reload and retry.") {
+    super("VAULT_VERSION_CONFLICT", message);
+    this.name = "VaultVersionConflictError";
   }
 }
 

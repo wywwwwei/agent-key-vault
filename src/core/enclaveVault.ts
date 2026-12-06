@@ -55,6 +55,7 @@ import {
   VaultAlreadyInitializedError,
   VaultCorruptedError,
   VaultEnvelopeV2,
+  VaultError,
   VaultLockedError,
   VaultLockStatus,
   VaultNotInitializedError,
@@ -264,7 +265,11 @@ export class EnclaveVault {
   }
 
   private async writeEnvelope(envelope: VaultEnvelopeV2): Promise<void> {
-    await this.store.setItem(VAULT_ENVELOPE_STORAGE_KEY, JSON.stringify(envelope));
+    const nextEnv: VaultEnvelopeV2 = {
+      ...envelope,
+      revision: (envelope.revision ?? 0) + 1,
+    };
+    await this.store.setItem(VAULT_ENVELOPE_STORAGE_KEY, JSON.stringify(nextEnv));
   }
 
   private clearIdleTimer(): void {
@@ -362,20 +367,34 @@ export class EnclaveVault {
   }
 
   async getStatus(): Promise<VaultLockStatus> {
-    const [env, kcAvail] = await Promise.all([
-      this.readEnvelopeOptional().catch(() => null),
-      this.keychain.checkAvailability(),
-    ]);
-    return {
-      initialized: env !== null,
-      locked: this.dekKey === null,
-      kdfAlgorithm: env?.kdf.algorithm,
-      secretCount: env?.secrets.length ?? 0,
-      idleTimeoutMs: this.idleTimeoutMs,
-      autoLockAtMs: this.autoLockAtMs,
-      keychainAvailable: kcAvail.available,
-      keychainPlatform: kcAvail.platform,
-    };
+    const kcAvail = await this.keychain.checkAvailability();
+    try {
+      const env = await this.readEnvelopeOptional();
+      return {
+        initialized: env !== null,
+        locked: this.dekKey === null,
+        kdfAlgorithm: env?.kdf.algorithm,
+        secretCount: env?.secrets.length ?? 0,
+        idleTimeoutMs: this.idleTimeoutMs,
+        autoLockAtMs: this.autoLockAtMs,
+        keychainAvailable: kcAvail.available,
+        keychainPlatform: kcAvail.platform,
+      };
+    } catch (err) {
+      return {
+        initialized: true,
+        locked: true,
+        secretCount: 0,
+        idleTimeoutMs: this.idleTimeoutMs,
+        autoLockAtMs: null,
+        keychainAvailable: kcAvail.available,
+        keychainPlatform: kcAvail.platform,
+        corrupted: true,
+        recoveryMode: true,
+        errorCode: err instanceof VaultError ? err.code : "VAULT_READ_ERROR",
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async initialize(options: VaultInitOptions = {}): Promise<VaultLockStatus> {

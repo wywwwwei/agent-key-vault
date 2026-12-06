@@ -1,3 +1,5 @@
+import { buildBridgeHeaders, getBridgeAuthToken } from "./storage";
+
 export type KeychainPlatform =
   | "macos-keychain"
   | "windows-credman"
@@ -63,7 +65,8 @@ export class BrowserBridgeKeychainProvider implements KeychainProvider {
     if (
       typeof window === "undefined" ||
       !window.location.origin.startsWith("http") ||
-      (typeof chrome !== "undefined" && Boolean(chrome.storage?.local))
+      (typeof chrome !== "undefined" && Boolean(chrome.storage?.local)) ||
+      !getBridgeAuthToken()
     ) {
       return {
         available: false,
@@ -75,7 +78,9 @@ export class BrowserBridgeKeychainProvider implements KeychainProvider {
     if (!this.availabilityPromise) {
       this.availabilityPromise = (async () => {
         try {
-          const res = await fetch("/__vault_keychain/status");
+          const res = await fetch("/__vault_keychain/status", {
+            headers: buildBridgeHeaders(false),
+          });
           if (res.ok && res.headers.get("X-T3-Vault-Bridge") === "1") {
             return (await res.json()) as KeychainAvailability;
           }
@@ -93,7 +98,9 @@ export class BrowserBridgeKeychainProvider implements KeychainProvider {
   }
 
   async getKek(account: string): Promise<string | null> {
-    const res = await fetch(`/__vault_keychain?account=${encodeURIComponent(account)}`);
+    const res = await fetch(`/__vault_keychain?account=${encodeURIComponent(account)}`, {
+      headers: buildBridgeHeaders(false),
+    });
     if (!res.ok) return null;
     const json = (await res.json()) as { kekB64: string | null };
     return json.kekB64 ?? null;
@@ -102,7 +109,7 @@ export class BrowserBridgeKeychainProvider implements KeychainProvider {
   async setKek(account: string, kekB64: string): Promise<void> {
     const res = await fetch("/__vault_keychain", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildBridgeHeaders(true, { "Content-Type": "application/json" }),
       body: JSON.stringify({ account, kekB64 }),
     });
     if (!res.ok) {
@@ -114,6 +121,7 @@ export class BrowserBridgeKeychainProvider implements KeychainProvider {
   async deleteKek(account: string): Promise<void> {
     await fetch(`/__vault_keychain?account=${encodeURIComponent(account)}`, {
       method: "DELETE",
+      headers: buildBridgeHeaders(true),
     }).catch(() => {});
   }
 }

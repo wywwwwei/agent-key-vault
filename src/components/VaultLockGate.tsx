@@ -68,7 +68,37 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
 
   return (
     <div className="max-w-md mx-auto mt-8 rounded-2xl bg-slate-900/90 border border-slate-800 p-6 shadow-2xl space-y-5">
-      {!status.initialized ? (
+      {status.recoveryMode || status.corrupted ? (
+        <div className="space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                Read-Only Recovery Mode
+              </h2>
+              <p className="text-xs text-slate-400">
+                Vault storage could not be loaded safely. Writes are blocked to prevent data loss.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-rose-950/50 border border-rose-500/40 px-3 py-2.5 text-xs text-rose-200 space-y-1">
+            <div className="font-mono font-semibold">
+              {status.errorCode || "VAULT_CORRUPTED"}
+            </div>
+            <div>{status.errorMessage || "Vault file is corrupted, truncated, or unreadable."}</div>
+          </div>
+
+          <div className="rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2.5 text-[11px] text-slate-300 space-y-1">
+            <p className="font-medium text-slate-200">Recovery steps:</p>
+            <p>1. Back up <code className="text-slate-200">~/.agent-key-vault/vault.json</code> before making any manual edits.</p>
+            <p>2. Verify file permissions (<code className="text-slate-200">chmod 600</code>) or restore from your last valid backup.</p>
+            <p>3. Agent Key Vault will never overwrite a damaged file with an empty vault.</p>
+          </div>
+        </div>
+      ) : !status.initialized ? (
         <>
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
