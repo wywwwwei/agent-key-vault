@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Eye, EyeOff, Lock, Shield, X } from "lucide-react";
-import { AddSecretInput, slugifyPlaceholder } from "../core/enclaveVault";
-import { defaultPolicyForService } from "../core/policyEngine";
+import type { AddSecretInput } from "../core/enclaveVault";
+import { defaultPolicyForService, slugifyPlaceholder } from "../core/policyEngine";
 import { CredentialPolicy, ServiceKind } from "../core/types";
 
 interface AddCredentialModalProps {

@@ -520,3 +520,11 @@ export function evaluatePolicy(
     path,
   };
 }
+
+export function slugifyPlaceholder(name: string, service: ServiceKind): string {
+  const clean = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return `{{vault.${clean || `${service}_token`}}}`;
+}

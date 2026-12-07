@@ -84,25 +84,25 @@ Then pick the scenario you need:
 
 | Scenario | Commands to Run | What It Does |
 | :--- | :--- | :--- |
-| **1. Local Control Plane + Cursor/Claude MCP** *(Most Common)* | `npm run build:mcp`<br/>`npm run dev` | Builds `dist-mcp/server.mjs` for your IDE MCP config, and starts the Web UI (`http://127.0.0.1:5173`) sharing `~/.agent-key-vault/vault.json`. |
-| **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP proxy daemon (`dist-daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
-| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation from terminal. |
-| **4. Chrome MV3 Extension** *(Optional)* | `npm run build:ext` | Builds `dist-extension/` to load unpacked in `chrome://extensions`. |
-| **5. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, Vitest suite, secret/SAST scans, and builds all 4 targets. |
+| **1. Authoritative Daemon + Web Control Plane + MCP** *(Most Common)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | Starts `vaultd` (`http://127.0.0.1:8787`) serving the Thin Web Control Plane and authoritative vault runtime, plus builds `dist-mcp/server.mjs` for your IDE MCP config. |
+| **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP/HTTPS proxy daemon (`dist-daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
+| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation from terminal (routes through live `vaultd` when running). |
+| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, Vitest suite, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
 
 ---
 
 ### Prerequisites
 - Node.js `>= 20` and `npm`
 
-### 1. Local Web Control Plane (Recommended with Local MCP)
+### 1. Start `vaultd` & Thin Web Control Plane (Recommended)
 ```bash
-npm run dev
+npm run build
+npm run daemon
 ```
-- Opens the tabbed Control Plane (**Credentials & Domain Policies** + **Access & Denial Audit Log**), guarded by a **Lock / Unlock Gate**:
-  - Uses OS Keychain where available (`MacOsKeychainProvider` on macOS, `WindowsCredentialManagerProvider` on Windows, `LinuxSecretServiceProvider` on Linux with active D-Bus); falls back cleanly to **Master Password** (Argon2id by default, or scrypt) when unavailable (e.g. headless Linux/Docker/browser).
-  - Supports **Lock**, **Idle Auto-Lock**, **Change Master Password** (re-wraps DEK only without re-encrypting every secret), and **Rotate DEK** from the header **Lock** / **Keys** controls.
-- When started via `npm run dev` (or `npm run preview`), a built-in Vite local bridge (`127.0.0.1`-only `/__vault_store` and `/__vault_keychain`, guarded by startup auth token, `Origin`, and `X-Vault-CSRF`) automatically persists the encrypted envelope to `~/.agent-key-vault/vault.json`—the exact same store used by the Local MCP Server—and refreshes the Audit Log live every 2.5s.
+Then open `http://127.0.0.1:8787` in your browser:
+- `vaultd` serves the Thin Web Control Plane (`dist/`) directly and auto-connects on loopback (`127.0.0.1`). All encryption, OS Keychain / Master Password unlocking, DNS pinning, rate limits, and audit logging execute **strictly inside Node.js `vaultd`**—nothing sensitive runs in the browser.
+- Supports **Lock**, **Idle Auto-Lock**, **Change Master Password** (re-wraps DEK only without re-encrypting every secret), and **Rotate DEK** from the header **Lock** / **Keys** controls.
+- For UI hot-reload development, run `npm run daemon` in one terminal and `npm run dev` in another (`vite.config.ts` proxies `/v1` to `http://127.0.0.1:8787`).
 - Click **Add Secret** to store any API key or token, customize **Allowed Hosts** and **Allowed Path Prefixes**, and use **Test Rule** on any credential card to dry-run `GET` / `DELETE` / exfiltration requests.
 
 ### 2. Local MCP Server (For Cursor, Claude Desktop, Antigravity, etc.)
@@ -143,20 +143,8 @@ node dist-cli/vault.mjs passwd            # Change master password (re-wraps DEK
 node dist-cli/vault.mjs rotate-dek        # Rotate DEK & re-encrypt all secrets with fresh nonces
 ```
 
-### 4. Switching Vault Backend (`Local Vault` ↔ `Isolated Proxy` ↔ `Terminal 3`)
-Click the backend button in the top-right header to open **Vault Backend Provider**:
-- **Local Vault (Default)**: Software AES-256-GCM vault with zero external network dependencies.
-- **Self-Hosted Isolated Proxy**: Run `npm run daemon` (or `Dockerfile`) on localhost, LAN, or a cloud server (e.g. Aliyun ECS), then enter the URL + Bearer Token (`Admin` for control plane, `Agent` for execution-only). For MCP against a remote daemon, set `AGENT_VAULT_REMOTE_URL` and `AGENT_VAULT_REMOTE_TOKEN`.
-- **Terminal 3 (T3N)**: Select an environment (`testnet` / `sandbox` / `production`) to probe DKG attestation (`fetchDkgAttestation` + `verifyDkgAttestation`), authenticate via ETH Key (ML-KEM + SIWE) or Agent API Key (`discoverWhoami`). The backend is labeled **TEE** only when cryptographic quote verification against a pinned `TrustAnchor` succeeds.
-
-### 5. Chrome MV3 Extension (Optional, for Browser Workflows)
-```bash
-npm run build:ext
-```
-1. Open Chrome and go to `chrome://extensions`.
-2. Enable **Developer mode**.
-3. Click **Load unpacked** and select `dist-extension/`.
-4. Open the **Agent Key Vault** Popup or Side Panel (`https://*/*` requests are gated per-credential by your Egress Allowlist).
+### 4. Connecting to Remote `vaultd` Instances
+Click the daemon status button in the top-right header to switch between your local loopback `vaultd` (`http://127.0.0.1:8787`) and any remote TLS-protected `vaultd` (`https://your-host:8787`) with an Admin Bearer Token.
 
 ---
 
@@ -169,10 +157,10 @@ npm test
 # Run security regression checks (typecheck + tests + secret scan + SAST)
 npm run security:check
 
-# Run dependency vulnerability audit
-npm run audit:deps
+# Run production dependency vulnerability audit (Fail Closed on Critical)
+npm run audit:prod
 
-# Build Web Control Plane (dist/), Chrome Extension (dist-extension/), MCP Server (dist-mcp/), CLI (dist-cli/), and Isolated Daemon (dist-daemon/)
+# Build Web Control Plane (dist/), MCP Server (dist-mcp/), CLI (dist-cli/), and Isolated Daemon (dist-daemon/)
 npm run build:all
 ```
 
@@ -182,9 +170,9 @@ npm run build:all
 
 ```text
 ├── Dockerfile                      # Container image for Self-Hosted Isolated Proxy Daemon
+├── SECURITY_EXCEPTIONS.md          # Time-bound dependency vulnerability exceptions register
 ├── SECURITY_MODEL.md               # Formal threat model, scope matrix, and cryptographic limits
 ├── contracts/vault-proxy/          # Reference T3N Wasmtime TEE contract (Rust + WIT)
-├── public/manifest.json            # Chrome Extension Manifest V3 (general HTTPS gated by Egress Allowlist)
 ├── scripts/securityCheck.mjs       # Zero-dependency Secret Scan & SAST static checks
 ├── src/
 │   ├── cli/

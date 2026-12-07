@@ -84,25 +84,25 @@ npm install
 
 | 使用场景 | 需要运行的指令 | 说明 |
 | :--- | :--- | :--- |
-| **1. 本地开发 / 个人使用（Web 面板 + Cursor/Claude MCP）** *(最常用)* | `npm run build:mcp`<br/>`npm run dev` | 构建 `dist-mcp/server.mjs` 配到 IDE 的 MCP 配置，并启动本地 Web 面板（共享 `~/.agent-key-vault/vault.json`）。 |
-| **2. 独立隔离代理服务（本地 Docker / 局域网 / 阿里云）** | `npm run daemon`<br/>*(或用 `Dockerfile` 容器部署)* | 启动独立 HTTP 隔离代理守护进程（`dist-daemon/server.mjs`，端口 `8787`），自带 Admin / Agent 双角色 Token。 |
-| **3. 命令行密钥运维（锁/解锁/改密/轮换 DEK）** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | 通过 CLI 管理本地保险箱状态、主密码与 DEK 轮换。 |
-| **4. Chrome MV3 浏览器扩展** *(可选)* | `npm run build:ext` | 构建 `dist-extension/`，在 `chrome://extensions` 加载。 |
-| **5. 跑测试、安全扫描与全量构建** | `npm run security:check`<br/>`npm run build:all` | 执行 TypeScript 校验、Vitest 测试、Secret/SAST 扫描及全部产物打包。 |
+| **1. 权威守护进程 + Web 控制台 + MCP** *(最常用)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | 启动 `vaultd`（`http://127.0.0.1:8787`）同时提供瘦身 Web 控制台与权威后端运行态，并构建 `dist-mcp/server.mjs` 供 IDE MCP 接入。 |
+| **2. 独立隔离代理服务（本地 Docker / 局域网 / 阿里云）** | `npm run daemon`<br/>*(或用 `Dockerfile` 容器部署)* | 启动独立 HTTP/HTTPS 隔离代理守护进程（`dist-daemon/server.mjs`，端口 `8787`），自带 Admin / Agent 双角色 Token。 |
+| **3. 命令行密钥运维（锁/解锁/改密/轮换 DEK）** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | 通过 CLI 管理保险箱状态、主密码与 DEK 轮换（检测到运行中的 `vaultd` 时自动同步路由过去）。 |
+| **4. 跑测试、安全扫描与全量构建** | `npm run security:check`<br/>`npm run build:all` | 执行 TypeScript 校验、Vitest 测试、Secret/SAST 扫描及 Web/MCP/CLI/Daemon 全量构建。 |
 
 ---
 
 ### 环境要求
 - Node.js `>= 20` 与 `npm`
 
-### 1. 启动本地 Web 控制面板（配合本地 MCP 使用）
+### 1. 启动 `vaultd` 与瘦身 Web 控制面板（推荐）
 ```bash
-npm run dev
+npm run build
+npm run daemon
 ```
-- 打开分 Tab 设计的控制面板（**Credentials & Domain Policies（凭证与域名策略）** 与 **Access & Denial Audit Log（放行与拦截审计日志）**，受 **锁定 / 解锁门禁** 保护）：
-  - 支持多平台系统钥匙串（macOS `MacOsKeychainProvider`、Windows `WindowsCredentialManagerProvider`、Linux `LinuxSecretServiceProvider`）；当系统钥匙串不可用时（如无头 Linux/Docker/纯浏览器），自动降级要求设置 **Master Password**（默认 Argon2id，可选 scrypt）。
-  - 顶部栏提供 **Lock** 与 **Keys** 按钮，支持手动锁定、**空闲自动锁定**、**修改主密码**（仅重包装 DEK，无需重加密每条 Secret）以及 **DEK 轮换**。
-- 通过 `npm run dev`（或 `npm run preview`）启动时，内置 Vite 本地桥接插件（仅绑定 `127.0.0.1` 的 `/__vault_store` 与 `/__vault_keychain`，受启动随机 Token、`Origin` 与 `X-Vault-CSRF` 保护）会自动读写 `~/.agent-key-vault/vault.json`——与本地 MCP Server 共享同一份数据，并每 2.5 秒自动刷新审计日志。
+然后在浏览器打开 `http://127.0.0.1:8787`：
+- `vaultd` 直接托管 `dist/` 前端控制台并在回环地址（`127.0.0.1`）自动连接。所有加解密、系统钥匙串 / 主密码解锁、Node DNS Pinning、限流与审计日志 **100% 在 `vaultd` 进程内执行**，浏览器端不保存任何敏感状态或本地库。
+- 顶部栏提供 **Lock** 与 **Keys** 按钮，支持手动锁定、**空闲自动锁定**、**修改主密码**（仅重包装 DEK，无需重加密每条 Secret）以及 **DEK 轮换**。
+- 如需前端热更新开发，可在一个终端运行 `npm run daemon`，另一个终端运行 `npm run dev`（`vite.config.ts` 已自动将 `/v1` 代理到 `127.0.0.1:8787`）。
 - 点击 **Add Secret** 添加任意 API Key / Token，配置 **Allowed Hosts** 与 **Allowed Path Prefixes**，点击卡片上的 **Test Rule** 可用 `Dry-Run Mode` 一键验证 `GET` / `DELETE` / 恶意域名外发拦截效果。
 
 ### 2. 配置本地 MCP Server（接入 Cursor / Claude Desktop / Antigravity 等）
@@ -143,19 +143,8 @@ node dist-cli/vault.mjs passwd            # 修改主密码（仅重包装 DEK�
 node dist-cli/vault.mjs rotate-dek        # 轮换 DEK 并用新 Nonce 重加密全部 Secret
 ```
 
-### 4. 切换 Vault Backend（`Local Vault` ↔ `Isolated Proxy` ↔ `Terminal 3`）
-点击顶部右侧后端按钮打开 **Vault Backend Provider**：
-- **Local Vault（默认）**：本地软件 AES-256-GCM 保管，零外部依赖（非硬件 TEE）。
-- **Self-Hosted Isolated Proxy（隔离代理守护进程）**：在本地 Docker、局域网主机或阿里云等云服务器上运行 `npm run daemon`（或使用仓库根目录 [Dockerfile](Dockerfile)），然后在面板填入地址与 Bearer Token 即可一键切换；若让本地 MCP 连接远端守护进程，在 MCP 的 `env` 中配置 `AGENT_VAULT_REMOTE_URL` 与 `AGENT_VAULT_REMOTE_TOKEN`。
-- **Terminal 3 (T3N)**：选择环境（`testnet` / `sandbox` / `production`），探测并验证硬件证明（`fetchDkgAttestation` + `verifyDkgAttestation`），或通过 ETH Key（ML-KEM + SIWE）/ Agent API Key（`discoverWhoami`）连接。仅当硬件 Quote 对受信 `TrustAnchor` 验签通过时才显示为 **TEE**。
-
-### 5. Chrome MV3 扩展（可选，适合浏览器工作流）
-```bash
-npm run build:ext
-```
-1. 打开 Chrome 访问 `chrome://extensions`，开启右上角 **开发者模式（Developer mode）**。
-2. 点击 **加载已解压的扩展程序（Load unpacked）**，选择 `dist-extension/` 目录。
-3. 打开 **Agent Key Vault** 弹窗或侧边栏即可使用（`manifest.json` 支持通用 `https://*/*` 请求，实际可访问域名由每条凭证的 Egress Allowlist 严格限制）。
+### 4. 连接远端 `vaultd` 实例
+点击顶部右侧状态按钮，可在本地回环 `vaultd`（`http://127.0.0.1:8787`）与任意启用 TLS 的远端 `vaultd`（`https://your-host:8787`）之间切换。
 
 ---
 
@@ -168,10 +157,10 @@ npm test
 # 运行安全回归全套检查（TypeScript 类型检查 + 测试 + Secret 扫描 + SAST 静态分析）
 npm run security:check
 
-# 运行依赖漏洞审计
-npm run audit:deps
+# 运行生产依赖漏洞审计（Critical 级 Fail Closed）
+npm run audit:prod
 
-# 构建全部产物：Web 控制面板 (dist/)、Chrome 插件 (dist-extension/)、MCP Server (dist-mcp/)、CLI (dist-cli/)、隔离代理 (dist-daemon/)
+# 构建全部产物：Web 控制面板 (dist/)、MCP Server (dist-mcp/)、CLI (dist-cli/)、隔离代理 (dist-daemon/)
 npm run build:all
 ```
 
@@ -181,9 +170,9 @@ npm run build:all
 
 ```text
 ├── Dockerfile                      # Self-Hosted Isolated Proxy 守护进程容器镜像
+├── SECURITY_EXCEPTIONS.md          # 有期限的依赖漏洞豁免登记表
 ├── SECURITY_MODEL.md               # 正式安全模型、威胁边界矩阵与密码学限制说明
 ├── contracts/vault-proxy/          # T3N Wasmtime TEE 合约参考实现 (Rust + WIT)
-├── public/manifest.json            # Chrome Extension Manifest V3 配置（通用 HTTPS + Egress 白名单门禁）
 ├── scripts/securityCheck.mjs       # 零依赖 Secret 扫描与 SAST 静态分析脚本
 ├── src/
 │   ├── cli/

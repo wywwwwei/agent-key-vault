@@ -1,8 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as https from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { extname, join, normalize, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EnclaveVault } from "../core/enclaveVault";
 import { FileKeyValueStore, getDefaultVaultFilePath } from "../core/fileStore";
@@ -18,6 +19,8 @@ export interface IsolatedDaemonOptions {
   agentToken: string;
   agentId?: string;
   allowedCorsOrigins?: string[];
+  webDistDir?: string;
+  injectLoopbackAdminToken?: boolean;
 }
 
 export type DaemonRole = "admin" | "agent";
@@ -100,8 +103,86 @@ function isOriginAllowedForDaemon(origin: string, allowList: string[]): boolean 
   return false;
 }
 
+const STATIC_MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".wasm": "application/wasm",
+};
+
+function resolveDefaultWebDistDir(): string | undefined {
+  const candidates = [
+    process.env.AGENT_VAULT_WEB_DIR,
+    resolve(process.cwd(), "dist"),
+  ].filter((p): p is string => Boolean(p));
+
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "index.html"))) {
+      return dir;
+    }
+  }
+  return undefined;
+}
+
+function tryServeWebUi(
+  reqPath: string,
+  res: ServerResponse,
+  webDistDir: string | undefined,
+  adminToken: string,
+  injectLoopbackAdminToken: boolean
+): boolean {
+  if (!webDistDir) return false;
+
+  const cleanPath = reqPath === "/" ? "/index.html" : reqPath;
+  const relPath = normalize(cleanPath).replace(/^(\.\.[/\\])+/, "").replace(/^[/\\]+/, "");
+  const fullPath = resolve(webDistDir, relPath);
+  const rootResolved = resolve(webDistDir);
+  if (fullPath !== rootResolved && !fullPath.startsWith(`${rootResolved}/`) && !fullPath.startsWith(`${rootResolved}\\`)) {
+    return false;
+  }
+
+  const targetFile = existsSync(fullPath) ? fullPath : cleanPath === "/index.html" ? join(rootResolved, "index.html") : null;
+  if (!targetFile || !existsSync(targetFile)) {
+    return false;
+  }
+
+  const ext = extname(targetFile).toLowerCase();
+  res.statusCode = 200;
+  res.setHeader("Content-Type", STATIC_MIME_TYPES[ext] || "application/octet-stream");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+
+  if (ext === ".html") {
+    res.setHeader("Cache-Control", "no-store");
+    let html = readFileSync(targetFile, "utf8");
+    if (injectLoopbackAdminToken) {
+      html = html.replace(
+        "</head>",
+        `  <meta name="x-vaultd-admin-token" content="${adminToken}" />\n  </head>`
+      );
+    }
+    res.end(html);
+    return true;
+  }
+
+  res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  res.end(readFileSync(targetFile));
+  return true;
+}
+
 export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
-  const { vault, adminToken, agentToken, allowedCorsOrigins = [] } = options;
+  const {
+    vault,
+    adminToken,
+    agentToken,
+    allowedCorsOrigins = [],
+    webDistDir,
+    injectLoopbackAdminToken = false,
+  } = options;
 
   const authenticate = (req: IncomingMessage): DaemonRole | null => {
     const auth = req.headers.authorization;
@@ -127,15 +208,21 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
       return;
     }
 
+    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const path = parsedUrl.pathname;
+    const method = (req.method || "GET").toUpperCase();
+
+    if (method === "GET" && !path.startsWith("/v1/")) {
+      if (tryServeWebUi(path, res, webDistDir, adminToken, injectLoopbackAdminToken)) {
+        return;
+      }
+    }
+
     const role = authenticate(req);
     if (!role) {
       sendJson(res, 401, { error: "Unauthorized: valid Bearer token required", code: "DAEMON_UNAUTHORIZED" });
       return;
     }
-
-    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
-    const path = parsedUrl.pathname;
-    const method = (req.method || "GET").toUpperCase();
 
     const requireAdmin = (): boolean => {
       if (role !== "admin") {
@@ -405,12 +492,15 @@ export async function startIsolatedDaemon() {
     allowInsecureHttp: process.env.AGENT_VAULT_ALLOW_INSECURE_HTTP === "1",
   });
 
+  const webDistDir = resolveDefaultWebDistDir();
   const handler = createIsolatedDaemonHandler({
     vault,
     adminToken,
     agentToken,
     agentId: process.env.AGENT_VAULT_AGENT_ID,
     allowedCorsOrigins,
+    webDistDir,
+    injectLoopbackAdminToken: isLoopbackHostname(host),
   });
 
   const server =

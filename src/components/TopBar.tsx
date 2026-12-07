@@ -1,9 +1,6 @@
 import React from "react";
 import {
-  Cloud,
   FileCheck2,
-  Globe,
-  HardDrive,
   KeyRound,
   Lock,
   Server,
@@ -11,8 +8,8 @@ import {
   ShieldCheck,
   Terminal,
 } from "lucide-react";
-import { VaultLockStatus } from "../core/types";
-import { VaultBackendStatus } from "../core/vaultBackend";
+import type { VaultLockStatus } from "../core/types";
+import type { VaultBackendStatus } from "../core/vaultBackend";
 
 export type ActiveTab = "vault" | "audit";
 
@@ -21,11 +18,10 @@ interface TopBarProps {
   onSelectTab: (tab: ActiveTab) => void;
   backendStatus: VaultBackendStatus;
   lockStatus: VaultLockStatus;
+  daemonConnected: boolean;
   secretCount: number;
   auditCount: number;
   deniedCount: number;
-  compact?: boolean;
-  activeHost?: string;
   onOpenBackendModal: () => void;
   onOpenMcpModal: () => void;
   onOpenSecurityModal: () => void;
@@ -37,19 +33,16 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectTab,
   backendStatus,
   lockStatus,
+  daemonConnected,
   secretCount,
   auditCount,
   deniedCount,
-  compact = false,
-  activeHost,
   onOpenBackendModal,
   onOpenMcpModal,
   onOpenSecurityModal,
   onLockVault,
 }) => {
-  const isAttestedTee = backendStatus.hardwareTeeAttested && backendStatus.connected;
-  const isT3Remote = backendStatus.kind === "t3-cloud" && backendStatus.connected;
-  const isRemoteProxy = backendStatus.kind === "remote-proxy" && backendStatus.connected;
+  const isConnected = daemonConnected && backendStatus.connected;
 
   return (
     <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-30">
@@ -64,29 +57,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                 Agent Key Vault
               </span>
               <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                {compact ? "EXT MV3" : "CONTROL PLANE"}
+                CONTROL PLANE
               </span>
             </div>
-            {!compact && (
-              <p className="text-xs sm:text-sm text-slate-400">
-                Placeholder-Based AI Credential Vault · Domain &amp; Method Guardrails · Hash-Chained Audit Log
-              </p>
-            )}
+            <p className="text-xs sm:text-sm text-slate-400">
+              Placeholder-Based AI Credential Vault · Domain &amp; Method Guardrails · Hash-Chained Audit Log
+            </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {activeHost && (
-            <span
-              className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono px-2 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800"
-              title="Active browser tab host"
-            >
-              <Globe className="w-3 h-3 text-sky-400" />
-              {activeHost}
-            </span>
-          )}
-
-          {lockStatus.initialized && !lockStatus.locked && (
+          {daemonConnected && lockStatus.initialized && !lockStatus.locked && (
             <>
               <button
                 type="button"
@@ -124,32 +105,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenBackendModal}
             title={backendStatus.subtitle}
             className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${
-              isAttestedTee
-                ? "bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25"
-                : isRemoteProxy
+              isConnected
                 ? "bg-violet-500/15 border-violet-500/40 text-violet-300 hover:bg-violet-500/25"
-                : isT3Remote
-                ? "bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
-                : "bg-slate-900 border-slate-700 text-slate-200 hover:border-slate-500"
+                : "bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500"
             }`}
           >
-            {isT3Remote ? (
-              <Cloud className={`w-3.5 h-3.5 ${isAttestedTee ? "text-sky-400" : "text-amber-400"}`} />
-            ) : isRemoteProxy ? (
-              <Server className="w-3.5 h-3.5 text-violet-400" />
-            ) : (
-              <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
-            )}
+            <Server className={`w-3.5 h-3.5 ${isConnected ? "text-violet-400" : "text-slate-400"}`} />
             <span className="font-medium">{backendStatus.label}</span>
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                isAttestedTee
-                  ? "bg-sky-400 animate-pulse"
-                  : isRemoteProxy
-                  ? "bg-violet-400"
-                  : isT3Remote
-                  ? "bg-amber-400"
-                  : "bg-emerald-400"
+                isConnected ? "bg-emerald-400" : "bg-amber-400"
               }`}
             />
           </button>
@@ -157,7 +122,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Primary Page Tab Bar: Credentials & Domain Policies vs Access & Denial Audit Log */}
-      {lockStatus.initialized && !lockStatus.locked && (
+      {daemonConnected && lockStatus.initialized && !lockStatus.locked && (
         <div className="max-w-[1600px] mx-auto px-5 sm:px-10 pb-3 pt-1 flex items-center gap-2.5 border-t border-slate-900/80">
           <button
             type="button"
@@ -169,7 +134,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <KeyRound className="w-4 h-4" />
-            <span>{compact ? "Vault & Policies" : "Credentials & Domain Policies"}</span>
+            <span>Credentials &amp; Domain Policies</span>
             <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
               {secretCount}
             </span>
@@ -185,7 +150,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <FileCheck2 className="w-4 h-4" />
-            <span>{compact ? "Audit Log" : "Access & Denial Audit Log"}</span>
+            <span>Access &amp; Denial Audit Log</span>
             <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
               {auditCount}
             </span>

@@ -60,13 +60,8 @@ export interface EnclaveVaultOptions extends VaultLifecycleOptions {
   rateLimitStore?: RateLimitStore;
 }
 
-export function slugifyPlaceholder(name: string, service: ServiceKind): string {
-  const clean = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return `{{vault.${clean || `${service}_token`}}}`;
-}
+import { slugifyPlaceholder } from "./policyEngine";
+export { slugifyPlaceholder };
 
 /**
  * Envelope-encrypted Credential Vault Facade:

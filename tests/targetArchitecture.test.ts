@@ -1,5 +1,5 @@
 import * as http from "node:http";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -278,6 +278,60 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
       ).rejects.toThrow(/locked/i);
     } finally {
       server.close();
+    }
+  });
+
+  it("Thin Web UI: vaultd serves dist/index.html, injects adminToken only on loopback, and blocks traversal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "akv-web-dist-"));
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, "index.html"), "<html><head></head><body>UI</body></html>", "utf8");
+    writeFileSync(join(dir, "assets", "app.js"), "console.log('ok');", "utf8");
+
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+
+    const loopbackHandler = createIsolatedDaemonHandler({
+      vault,
+      adminToken: "adm_loopback_secret",
+      agentToken: "agt_1",
+      webDistDir: dir,
+      injectLoopbackAdminToken: true,
+    });
+    const remoteHandler = createIsolatedDaemonHandler({
+      vault,
+      adminToken: "adm_remote_secret",
+      agentToken: "agt_1",
+      webDistDir: dir,
+      injectLoopbackAdminToken: false,
+    });
+
+    const s1 = http.createServer((req, res) => void loopbackHandler(req, res));
+    const s2 = http.createServer((req, res) => void remoteHandler(req, res));
+    await new Promise<void>((resolve) => s1.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => s2.listen(0, "127.0.0.1", resolve));
+    const p1 = (s1.address() as { port: number }).port;
+    const p2 = (s2.address() as { port: number }).port;
+
+    try {
+      const html1 = await (await fetch(`http://127.0.0.1:${p1}/`)).text();
+      expect(html1).toContain('name="x-vaultd-admin-token" content="adm_loopback_secret"');
+
+      const html2 = await (await fetch(`http://127.0.0.1:${p2}/`)).text();
+      expect(html2).not.toContain("adm_remote_secret");
+
+      const assetRes = await fetch(`http://127.0.0.1:${p1}/assets/app.js`);
+      expect(assetRes.status).toBe(200);
+      expect(await assetRes.text()).toContain("console.log");
+
+      // Path traversal must not bypass /v1 auth or read parent files
+      const travRes = await fetch(`http://127.0.0.1:${p1}/../package.json`);
+      expect(travRes.status).toBe(401);
+    } finally {
+      s1.close();
+      s2.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

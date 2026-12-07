@@ -1,59 +1,220 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
+import type {
   AddSecretInput,
-  DEFAULT_IDLE_TIMEOUT_MS,
   RedactedSecretView,
   VaultInitOptions,
 } from "../core/enclaveVault";
-import { AuditEntry, CredentialPolicy, HttpMethod, VaultLockStatus } from "../core/types";
-import { VaultBackendRegistry, VaultBackendStatus } from "../core/vaultBackend";
+import {
+  probeRemoteIsolatedProxy,
+  RemoteIsolatedProxyBackend,
+} from "../core/remoteProxyBackend";
+import type {
+  AuditEntry,
+  CredentialPolicy,
+  HttpMethod,
+  LedgerVerificationResult,
+  VaultLockStatus,
+} from "../core/types";
+import type { VaultBackendStatus } from "../core/vaultBackend";
 
-export const sharedBackendRegistry = new VaultBackendRegistry();
+const SESSION_CONN_KEY = "agent_vault_daemon_conn";
 
-export function useVaultController(registry: VaultBackendRegistry = sharedBackendRegistry) {
+interface StoredDaemonConn {
+  baseUrl: string;
+  token: string;
+  label?: string;
+}
+
+function readLoopbackMetaToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const meta = document.querySelector('meta[name="x-vaultd-admin-token"]');
+  const token = meta?.getAttribute("content")?.trim();
+  return token || null;
+}
+
+function loadSessionConnection(): StoredDaemonConn | null {
+  if (typeof sessionStorage === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem(SESSION_CONN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDaemonConn>;
+    if (typeof parsed.baseUrl === "string" && typeof parsed.token === "string" && parsed.token.trim()) {
+      return {
+        baseUrl: parsed.baseUrl,
+        token: parsed.token,
+        label: typeof parsed.label === "string" ? parsed.label : undefined,
+      };
+    }
+  } catch {
+    // ignore malformed session entry
+  }
+  return null;
+}
+
+const DISCONNECTED_BACKEND_STATUS: VaultBackendStatus = {
+  kind: "remote-proxy",
+  executionMode: "remote-isolated-proxy",
+  label: "Disconnected",
+  subtitle: "Connect to a running vaultd daemon",
+  connected: false,
+  hardwareTeeAttested: false,
+  t3nState: {
+    connected: false,
+    environment: "testnet",
+    nodeUrl: "",
+    attestationVerified: false,
+  },
+};
+
+const EMPTY_LOCK_STATUS: VaultLockStatus = {
+  initialized: false,
+  locked: true,
+  secretCount: 0,
+  idleTimeoutMs: 15 * 60 * 1000,
+  autoLockAtMs: null,
+  keychainAvailable: false,
+  keychainPlatform: "none",
+};
+
+export function useVaultController() {
+  const [backend, setBackend] = useState<RemoteIsolatedProxyBackend | null>(null);
   const [secrets, setSecrets] = useState<RedactedSecretView[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
-  const [backendStatus, setBackendStatus] = useState<VaultBackendStatus>(() =>
-    registry.getBackend().getStatus()
-  );
-  const [lockStatus, setLockStatus] = useState<VaultLockStatus>({
-    initialized: false,
-    locked: true,
-    secretCount: 0,
-    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
-    autoLockAtMs: null,
-    keychainAvailable: false,
-    keychainPlatform: "none",
-  });
+  const [backendStatus, setBackendStatus] = useState<VaultBackendStatus>(DISCONNECTED_BACKEND_STATUS);
+  const [lockStatus, setLockStatus] = useState<VaultLockStatus>(EMPTY_LOCK_STATUS);
   const [vaultError, setVaultError] = useState<string | null>(null);
+  const [bootstrapping, setBootstrapping] = useState(true);
 
-  const refreshState = useCallback(async () => {
-    const backend = registry.getBackend();
+  const refreshState = useCallback(async (targetBackend: RemoteIsolatedProxyBackend | null = backend) => {
+    if (!targetBackend) {
+      setBackendStatus(DISCONNECTED_BACKEND_STATUS);
+      setLockStatus(EMPTY_LOCK_STATUS);
+      setSecrets([]);
+      setAuditEntries([]);
+      return;
+    }
+
     try {
       const [nextLock, nextSecrets, nextLogs] = await Promise.all([
-        backend.getLockStatus(),
-        backend.listSecrets(),
-        backend.getAuditEntries(),
+        targetBackend.getLockStatus(),
+        targetBackend.listSecrets(),
+        targetBackend.getAuditEntries(),
       ]);
       setLockStatus(nextLock);
       setSecrets(nextSecrets);
       setAuditEntries(nextLogs);
-      setBackendStatus(backend.getStatus());
+      setBackendStatus(targetBackend.getStatus());
       setVaultError(null);
     } catch (err) {
       setVaultError(err instanceof Error ? err.message : String(err));
     }
-  }, [registry]);
+  }, [backend]);
+
+  const connectDaemon = useCallback(
+    async (params: { baseUrl: string; token: string; label?: string; persistSession?: boolean }) => {
+      const probe = await probeRemoteIsolatedProxy({
+        baseUrl: params.baseUrl,
+        token: params.token,
+        label: params.label,
+      });
+      if (!probe.connected) {
+        throw new Error(probe.error || "Unable to connect to vaultd daemon.");
+      }
+      if (probe.role && probe.role !== "admin") {
+        throw new Error(
+          `Connected with "${probe.role}" token, but the Control Plane requires an Admin token.`
+        );
+      }
+
+      const instance = new RemoteIsolatedProxyBackend(
+        { baseUrl: probe.baseUrl, token: params.token, label: params.label },
+        probe
+      );
+
+      if (params.persistSession !== false && typeof sessionStorage !== "undefined") {
+        sessionStorage.setItem(
+          SESSION_CONN_KEY,
+          JSON.stringify({
+            baseUrl: probe.baseUrl,
+            token: params.token.trim(),
+            label: params.label,
+          })
+        );
+      }
+
+      setBackend(instance);
+      setBackendStatus(instance.getStatus());
+      await refreshState(instance);
+    },
+    [refreshState]
+  );
+
+  const disconnectDaemon = useCallback(() => {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.removeItem(SESSION_CONN_KEY);
+    }
+    setBackend(null);
+    setBackendStatus(DISCONNECTED_BACKEND_STATUS);
+    setLockStatus(EMPTY_LOCK_STATUS);
+    setSecrets([]);
+    setAuditEntries([]);
+    setVaultError(null);
+  }, []);
 
   useEffect(() => {
-    void refreshState();
+    let cancelled = false;
+    (async () => {
+      try {
+        const metaToken = readLoopbackMetaToken();
+        if (metaToken && typeof window !== "undefined") {
+          await connectDaemon({
+            baseUrl: window.location.origin,
+            token: metaToken,
+            label: "Local vaultd",
+            persistSession: false,
+          });
+          return;
+        }
+
+        const stored = loadSessionConnection();
+        if (stored) {
+          await connectDaemon({
+            ...stored,
+            persistSession: false,
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setVaultError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!cancelled) {
+          setBootstrapping(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [connectDaemon]);
+
+  useEffect(() => {
+    if (!backend) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void refreshState();
+        void refreshState(backend);
       }
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [refreshState]);
+  }, [backend, refreshState]);
+
+  const requireBackend = useCallback((): RemoteIsolatedProxyBackend => {
+    if (!backend) {
+      throw new Error("Not connected to a vaultd daemon.");
+    }
+    return backend;
+  }, [backend]);
 
   const deniedCount = useMemo(
     () => auditEntries.filter((e) => e.verdict === "DENIED").length,
@@ -62,47 +223,47 @@ export function useVaultController(registry: VaultBackendRegistry = sharedBacken
 
   const initializeVault = useCallback(
     async (options: VaultInitOptions) => {
-      await registry.getBackend().initializeVault(options);
+      await requireBackend().initializeVault(options);
       await refreshState();
     },
-    [registry, refreshState]
+    [requireBackend, refreshState]
   );
 
   const unlockVault = useCallback(
     async (password?: string) => {
-      await registry.getBackend().unlockVault(password);
+      await requireBackend().unlockVault(password);
       await refreshState();
     },
-    [registry, refreshState]
+    [requireBackend, refreshState]
   );
 
   const lockVault = useCallback(() => {
-    registry.getBackend().lockVault();
+    requireBackend().lockVault();
     void refreshState();
-  }, [registry, refreshState]);
+  }, [requireBackend, refreshState]);
 
   const addSecret = useCallback(
     async (input: AddSecretInput) => {
-      await registry.getBackend().addSecret(input);
+      await requireBackend().addSecret(input);
       await refreshState();
     },
-    [registry, refreshState]
+    [requireBackend, refreshState]
   );
 
   const updatePolicy = useCallback(
     async (credentialId: string, policy: CredentialPolicy) => {
-      await registry.getBackend().updatePolicy(credentialId, policy);
+      await requireBackend().updatePolicy(credentialId, policy);
       await refreshState();
     },
-    [registry, refreshState]
+    [requireBackend, refreshState]
   );
 
   const deleteSecret = useCallback(
     async (credentialId: string) => {
-      await registry.getBackend().deleteSecret(credentialId);
+      await requireBackend().deleteSecret(credentialId);
       await refreshState();
     },
-    [registry, refreshState]
+    [requireBackend, refreshState]
   );
 
   const executeRuleTest = useCallback(
@@ -112,38 +273,64 @@ export function useVaultController(registry: VaultBackendRegistry = sharedBacken
       url: string;
       dryRun: boolean;
     }) => {
-      const res = await registry.getBackend().executeProxy({
+      const res = await requireBackend().executeProxy({
         credentialId: params.credentialId,
         actor: "ui:policy-tester",
         stepTitle: `Rule Test: ${params.method} ${params.url}`,
         method: params.method,
         url: params.url,
         dryRun: params.dryRun,
-        sandboxResponder: async (req) => ({
-          status: 200,
-          body: JSON.stringify({
-            ok: true,
-            proxiedMethod: req.method,
-            proxiedUrl: req.url,
-            note: "Simulated upstream 200 OK (real token stayed inside Vault boundary).",
-          }),
-        }),
       });
       await refreshState();
       return res;
     },
-    [registry, refreshState]
+    [requireBackend, refreshState]
+  );
+
+  const verifyAuditChain = useCallback(async (): Promise<LedgerVerificationResult> => {
+    return requireBackend().verifyAuditChain();
+  }, [requireBackend]);
+
+  const simulateTamperCheck = useCallback(async () => {
+    return requireBackend().simulateTamperCheck();
+  }, [requireBackend]);
+
+  const setIdleTimeoutMs = useCallback(
+    (ms: number) => {
+      requireBackend().setIdleTimeoutMs(ms);
+      void refreshState();
+    },
+    [requireBackend, refreshState]
+  );
+
+  const changeMasterPassword = useCallback(
+    async (oldPassword: string, newPassword: string) => {
+      await requireBackend().changeMasterPassword(oldPassword, newPassword);
+      await refreshState();
+    },
+    [requireBackend, refreshState]
+  );
+
+  const rotateDek = useCallback(
+    async (password?: string) => {
+      await requireBackend().rotateDek(password);
+      await refreshState();
+    },
+    [requireBackend, refreshState]
   );
 
   return {
-    registry,
+    daemonConnected: Boolean(backend),
+    bootstrapping,
     secrets,
     auditEntries,
     backendStatus,
     lockStatus,
     vaultError,
     deniedCount,
-    refreshState,
+    connectDaemon,
+    disconnectDaemon,
+    refreshState: () => refreshState(),
     initializeVault,
     unlockVault,
     lockVault,
@@ -151,5 +338,10 @@ export function useVaultController(registry: VaultBackendRegistry = sharedBacken
     updatePolicy,
     deleteSecret,
     executeRuleTest,
+    verifyAuditChain,
+    simulateTamperCheck,
+    setIdleTimeoutMs,
+    changeMasterPassword,
+    rotateDek,
   };
 }

@@ -1,6 +1,8 @@
 import React, { useState } from "react";
+import { Loader2 } from "lucide-react";
 import { AddCredentialModal } from "./components/AddCredentialModal";
 import { AuditLogPanel } from "./components/AuditLogPanel";
+import { DaemonConnectGate } from "./components/DaemonConnectGate";
 import { McpSetupModal } from "./components/McpSetupModal";
 import { PolicyTestModal } from "./components/PolicyTestModal";
 import { ActiveTab, TopBar } from "./components/TopBar";
@@ -8,15 +10,10 @@ import { VaultBackendModal } from "./components/VaultBackendModal";
 import { VaultLockGate } from "./components/VaultLockGate";
 import { VaultPanel } from "./components/VaultPanel";
 import { VaultSecurityModal } from "./components/VaultSecurityModal";
-import { RedactedSecretView } from "./core/enclaveVault";
+import type { RedactedSecretView } from "./core/enclaveVault";
 import { useVaultController } from "./hooks/useVaultController";
 
-interface AppProps {
-  compact?: boolean;
-  activeHost?: string;
-}
-
-export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
+export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>("vault");
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [backendModalOpen, setBackendModalOpen] = useState(false);
@@ -25,13 +22,16 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
   const [testingSecret, setTestingSecret] = useState<RedactedSecretView | null>(null);
 
   const {
-    registry,
+    daemonConnected,
+    bootstrapping,
     secrets,
     auditEntries,
     backendStatus,
     lockStatus,
     vaultError,
     deniedCount,
+    connectDaemon,
+    disconnectDaemon,
     refreshState,
     initializeVault,
     unlockVault,
@@ -40,6 +40,11 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
     updatePolicy,
     deleteSecret,
     executeRuleTest,
+    verifyAuditChain,
+    simulateTamperCheck,
+    setIdleTimeoutMs,
+    changeMasterPassword,
+    rotateDek,
   } = useVaultController();
 
   const handleLock = () => {
@@ -49,7 +54,7 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
     setTestingSecret(null);
   };
 
-  const isUnlocked = lockStatus.initialized && !lockStatus.locked;
+  const isUnlocked = daemonConnected && lockStatus.initialized && !lockStatus.locked;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
@@ -58,11 +63,10 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
         onSelectTab={setActiveTab}
         backendStatus={backendStatus}
         lockStatus={lockStatus}
+        daemonConnected={daemonConnected}
         secretCount={secrets.length}
         auditCount={auditEntries.length}
         deniedCount={deniedCount}
-        compact={compact}
-        activeHost={activeHost}
         onOpenBackendModal={() => setBackendModalOpen(true)}
         onOpenMcpModal={() => setMcpModalOpen(true)}
         onOpenSecurityModal={() => setSecurityModalOpen(true)}
@@ -80,17 +84,14 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
           </div>
         )}
 
-        {isUnlocked && backendStatus.kind === "local-vault" && (
-          <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-2.5 text-xs sm:text-sm text-amber-200 flex items-center justify-between gap-3">
-            <span>
-              <strong>Browser Direct Mode (Reduced SSRF/DNS Isolation):</strong> Browser{" "}
-              <code className="text-amber-100">fetch()</code> cannot pin OS DNS sockets. For full DNS Pinning, execute requests via{" "}
-              <strong>Local MCP</strong>, <strong>Isolated Proxy (vaultd)</strong>, or <strong>Terminal 3</strong>.
-            </span>
+        {bootstrapping ? (
+          <div className="flex items-center justify-center gap-2.5 text-sm text-slate-400 py-16">
+            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+            <span>Connecting to vaultd Control Plane...</span>
           </div>
-        )}
-
-        {!isUnlocked ? (
+        ) : !daemonConnected ? (
+          <DaemonConnectGate onConnect={connectDaemon} />
+        ) : !isUnlocked ? (
           <VaultLockGate
             status={lockStatus}
             onInitialize={initializeVault}
@@ -108,8 +109,8 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
           <AuditLogPanel
             entries={auditEntries}
             onRefresh={refreshState}
-            onVerifyChain={() => registry.getBackend().verifyAuditChain()}
-            onSimulateTamper={() => registry.getBackend().simulateTamperCheck()}
+            onVerifyChain={verifyAuditChain}
+            onSimulateTamper={simulateTamperCheck}
           />
         )}
       </main>
@@ -135,44 +136,18 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
         open={securityModalOpen}
         onClose={() => setSecurityModalOpen(false)}
         status={lockStatus}
-        onSetIdleTimeout={(ms) => {
-          registry.getBackend().setIdleTimeoutMs(ms);
-          void refreshState();
-        }}
-        onChangePassword={async (oldPw, newPw) => {
-          await registry.getBackend().changeMasterPassword(oldPw, newPw);
-          await refreshState();
-        }}
-        onRotateDek={async (pw) => {
-          await registry.getBackend().rotateDek(pw);
-          await refreshState();
-        }}
+        onSetIdleTimeout={setIdleTimeoutMs}
+        onChangePassword={changeMasterPassword}
+        onRotateDek={rotateDek}
       />
 
       <VaultBackendModal
         open={backendModalOpen}
         onClose={() => setBackendModalOpen(false)}
         status={backendStatus}
-        onSwitchLocal={() => {
-          registry.switchToLocal();
-          void refreshState();
-        }}
-        onConnectRemoteProxy={async (params) => {
-          await registry.connectRemoteProxy(params);
-          await refreshState();
-        }}
-        onProbeT3n={async (env, customUrl) => {
-          await registry.probeT3n(env, customUrl);
-          await refreshState();
-        }}
-        onConnectEth={async (params) => {
-          await registry.connectT3nWithPrivateKey(params);
-          await refreshState();
-        }}
-        onConnectApiKey={async (params) => {
-          await registry.connectT3nWithApiKey(params);
-          await refreshState();
-        }}
+        connected={daemonConnected}
+        onConnectDaemon={connectDaemon}
+        onDisconnectDaemon={disconnectDaemon}
       />
     </div>
   );
