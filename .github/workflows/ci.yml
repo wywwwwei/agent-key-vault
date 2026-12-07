@@ -36,6 +36,9 @@ jobs:
           npm run scan:secrets
           npm run scan:sast
 
-      - name: Dependency Vulnerability Audit
+      - name: Production Dependency Audit (Fail Closed)
+        run: npm run audit:prod
+
+      - name: Full Dependency Vulnerability Report (Includes Dev Tooling)
         run: npm run audit:deps
         continue-on-error: true

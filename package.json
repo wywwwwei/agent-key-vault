@@ -19,6 +19,7 @@
     "test": "vitest run",
     "test:security": "vitest run tests/policyEngine.test.ts tests/ssrfAndRedirect.test.ts tests/envelopeLifecycle.test.ts tests/bridgeAndFileStore.test.ts tests/securityRegression.test.ts",
     "audit:deps": "npm audit --audit-level=high",
+    "audit:prod": "npm audit --omit=dev --audit-level=critical",
     "scan:secrets": "node scripts/securityCheck.mjs --secrets",
     "scan:sast": "node scripts/securityCheck.mjs --sast",
     "security:check": "npm run typecheck && npm test && npm run scan:secrets && npm run scan:sast",
