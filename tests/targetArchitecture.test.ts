@@ -225,4 +225,59 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
     expect(phases).toContain("COMPLETED");
     expect((await vault.ledger.verifyChain()).valid).toBe(true);
   });
+
+  it("P0-R3: locking authoritative vaultd immediately blocks subsequent Agent/CLI requests", async () => {
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "keychain" });
+    const cred = await vault.addSecret({
+      name: "Shared Authority",
+      service: "github",
+      secretValue: "ghp_SharedAuthoritySecret123",
+    });
+
+    const handler = createIsolatedDaemonHandler({
+      vault,
+      adminToken: "adm_auth_123",
+      agentToken: "agt_auth_456",
+    });
+    const server = http.createServer((req, res) => {
+      void handler(req, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+
+    try {
+      const cliAdmin = new RemoteIsolatedProxyBackend({ baseUrl, token: "adm_auth_123" });
+      const mcpAgent = new RemoteIsolatedProxyBackend(
+        { baseUrl, token: "agt_auth_456" },
+        { connected: true, baseUrl, role: "agent" }
+      );
+
+      expect((await cliAdmin.getLockStatus()).locked).toBe(false);
+      // Lock from Admin CLI client
+      await fetch(`${baseUrl}/v1/lock`, {
+        method: "POST",
+        headers: { Authorization: "Bearer adm_auth_123", "Content-Type": "application/json" },
+        body: "{}",
+      });
+      expect((await cliAdmin.getLockStatus()).locked).toBe(true);
+
+      // Next Agent request immediately fails with VAULT_LOCKED
+      await expect(
+        mcpAgent.executeProxy({
+          credentialId: cred.id,
+          actor: "mcp:agent",
+          stepTitle: "Blocked after lock",
+          method: "GET",
+          url: "https://api.github.com/repos/a/b/issues",
+        })
+      ).rejects.toThrow(/locked/i);
+    } finally {
+      server.close();
+    }
+  });
 });

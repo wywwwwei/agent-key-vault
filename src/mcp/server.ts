@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { FileKeyValueStore, getDefaultVaultFilePath } from "../core/fileStore";
 import { createNodeKeychainProvider } from "../core/nodeKeychain";
@@ -27,8 +28,28 @@ async function main() {
     rateLimitStore,
   });
 
-  const remoteUrl = process.env.AGENT_VAULT_REMOTE_URL;
-  const remoteToken = process.env.AGENT_VAULT_REMOTE_TOKEN;
+  let remoteUrl = process.env.AGENT_VAULT_REMOTE_URL;
+  let remoteToken = process.env.AGENT_VAULT_REMOTE_TOKEN;
+
+  if (!remoteUrl && !remoteToken) {
+    const discoveryPath = `${vaultPath}.vaultd.json`;
+    if (existsSync(discoveryPath)) {
+      try {
+        const d = JSON.parse(readFileSync(discoveryPath, "utf8")) as {
+          pid?: number;
+          baseUrl?: string;
+          agentToken?: string;
+        };
+        if (d.pid && d.baseUrl && d.agentToken) {
+          process.kill(d.pid, 0);
+          remoteUrl = d.baseUrl;
+          remoteToken = d.agentToken;
+        }
+      } catch {
+        // Stale discovery file; fall back to local store
+      }
+    }
+  }
 
   if (remoteUrl && remoteToken) {
     try {

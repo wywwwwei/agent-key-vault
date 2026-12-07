@@ -154,7 +154,7 @@ async function main() {
   }
 
   if (cmd === "passwd") {
-    const status = await vault.getStatus();
+    const status = liveDaemon ? await liveDaemon.getLockStatus() : await vault.getStatus();
     if (!status.initialized) {
       throw new Error(`Vault not initialized at ${vaultPath}.`);
     }
@@ -164,14 +164,18 @@ async function main() {
         : process.env.AGENT_VAULT_PASSWORD || (await promptSecret("Current Master Password: "));
     const newPw =
       process.env.AGENT_VAULT_NEW_PASSWORD ||
-      (await promptSecret("New Master Password (>=6 chars): "));
-    await vault.changeMasterPassword(oldPw, newPw);
+      (await promptSecret("New Master Password (>=12 chars): "));
+    if (liveDaemon) {
+      await liveDaemon.changeMasterPassword(oldPw, newPw);
+    } else {
+      await vault.changeMasterPassword(oldPw, newPw);
+    }
     console.log("Master password updated (DEK re-wrapped without re-encrypting secrets).");
     return;
   }
 
   if (cmd === "rotate-dek") {
-    const status = await vault.getStatus();
+    const status = liveDaemon ? await liveDaemon.getLockStatus() : await vault.getStatus();
     if (!status.initialized) {
       throw new Error(`Vault not initialized at ${vaultPath}.`);
     }
@@ -179,8 +183,13 @@ async function main() {
       status.kdfAlgorithm === "os-keychain"
         ? undefined
         : process.env.AGENT_VAULT_PASSWORD || (await promptSecret("Master Password: "));
-    await vault.unlock(pw);
-    await vault.rotateDek(pw);
+    if (liveDaemon) {
+      await liveDaemon.unlockVault(pw);
+      await liveDaemon.rotateDek(pw);
+    } else {
+      await vault.unlock(pw);
+      await vault.rotateDek(pw);
+    }
     console.log("DEK rotated and all secrets re-encrypted with fresh AES-GCM nonces.");
     return;
   }

@@ -437,6 +437,7 @@ export async function startIsolatedDaemon() {
               pid: process.pid,
               baseUrl,
               adminToken,
+              agentToken,
               startedAtMs: Date.now(),
             },
             null,
