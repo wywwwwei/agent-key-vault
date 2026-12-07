@@ -89,6 +89,75 @@ export async function probeRemoteIsolatedProxy(
   }
 }
 
+export interface RemoteProxyTestResult {
+  ok: boolean;
+  baseUrl: string;
+  role?: "admin" | "agent";
+  initialized?: boolean;
+  locked?: boolean;
+  backendKind?: string;
+  error?: string;
+}
+
+export async function testRemoteIsolatedProxy(
+  params: RemoteProxyConnectParams
+): Promise<RemoteProxyTestResult> {
+  const rawNormalized = params.baseUrl.trim().replace(/\/+$/, "");
+  try {
+    const normalizedUrl = assertSecureRemoteProxyUrl(rawNormalized);
+    const headers = { Authorization: `Bearer ${params.token.trim()}` };
+
+    const healthRes = await fetch(`${normalizedUrl}/v1/health`, { headers });
+    const healthJson = (await healthRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      role?: "admin" | "agent";
+      initialized?: boolean;
+      locked?: boolean;
+      error?: string;
+    };
+    if (!healthRes.ok || !healthJson.ok) {
+      return {
+        ok: false,
+        baseUrl: normalizedUrl,
+        error: healthJson.error || `Health check failed (HTTP ${healthRes.status})`,
+      };
+    }
+
+    const [statusRes, backendRes] = await Promise.all([
+      fetch(`${normalizedUrl}/v1/status`, { headers }),
+      fetch(`${normalizedUrl}/v1/backend/status`, { headers }),
+    ]);
+
+    if (!statusRes.ok) {
+      return {
+        ok: false,
+        baseUrl: normalizedUrl,
+        role: healthJson.role,
+        error: `/v1/status check failed (HTTP ${statusRes.status})`,
+      };
+    }
+
+    const backendJson = backendRes.ok
+      ? ((await backendRes.json().catch(() => ({}))) as { status?: { kind?: string } })
+      : {};
+
+    return {
+      ok: true,
+      baseUrl: normalizedUrl,
+      role: healthJson.role,
+      initialized: healthJson.initialized,
+      locked: healthJson.locked,
+      backendKind: backendJson.status?.kind || "remote-proxy",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      baseUrl: rawNormalized,
+      error: err instanceof Error ? err.message : "Failed to test Remote Isolated Proxy",
+    };
+  }
+}
+
 /**
  * VaultBackend implementation talking to a Self-Hosted Isolated Proxy Daemon
  * (local container, LAN host, or cloud server such as Aliyun ECS).

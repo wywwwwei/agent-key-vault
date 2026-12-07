@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { testRemoteIsolatedProxy } from "../core/remoteProxyBackend";
 import type { T3nEnvironment } from "../core/types";
 import type { VaultBackendKind, VaultBackendStatus } from "../core/vaultBackend";
 
@@ -62,13 +63,22 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
   onConnectEth,
   onConnectApiKey,
 }) => {
+  const isConnectedToLocalOrigin =
+    connected &&
+    typeof window !== "undefined" &&
+    status.remoteState?.baseUrl === window.location.origin &&
+    status.remoteState?.label === "Local vaultd";
+  const isConnectedToRemote = connected && !isConnectedToLocalOrigin;
+
   const [selectedPanel, setSelectedPanel] = useState<VaultBackendKind>(status.kind);
 
   const [proxyUrl, setProxyUrl] = useState(
-    status.remoteState?.baseUrl || "http://127.0.0.1:8787"
+    isConnectedToRemote ? status.remoteState?.baseUrl || "" : ""
   );
   const [proxyToken, setProxyToken] = useState("");
-  const [proxyLabel, setProxyLabel] = useState(status.remoteState?.label || "Remote vaultd");
+  const [proxyLabel, setProxyLabel] = useState(
+    isConnectedToRemote ? status.remoteState?.label || "Remote vaultd" : "Remote vaultd"
+  );
 
   const [env, setEnv] = useState<T3nEnvironment>(status.t3nState.environment);
   const [customUrl, setCustomUrl] = useState("");
@@ -82,13 +92,22 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setSelectedPanel(status.kind);
-      setProxyUrl(status.remoteState?.baseUrl || "http://127.0.0.1:8787");
-      setProxyLabel(status.remoteState?.label || "Remote vaultd");
+      setSelectedPanel(isConnectedToRemote ? "remote-proxy" : status.kind);
+      setProxyUrl(isConnectedToRemote ? status.remoteState?.baseUrl || "" : "");
+      setProxyLabel(
+        isConnectedToRemote ? status.remoteState?.label || "Remote vaultd" : "Remote vaultd"
+      );
       setEnv(status.t3nState.environment);
       setFeedback(null);
     }
-  }, [open, status.kind, status.remoteState?.baseUrl, status.remoteState?.label, status.t3nState.environment]);
+  }, [
+    open,
+    isConnectedToRemote,
+    status.kind,
+    status.remoteState?.baseUrl,
+    status.remoteState?.label,
+    status.t3nState.environment,
+  ]);
 
   if (!open) return null;
 
@@ -112,6 +131,46 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
       setFeedback({
         ok: false,
         msg: err instanceof Error ? err.message : "Failed to switch to Local Vault.",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleTestRemote = async () => {
+    if (!proxyUrl.trim() || !proxyToken.trim()) {
+      setFeedback({ ok: false, msg: "Daemon URL and Admin Bearer Token are required to test." });
+      return;
+    }
+    setLoading(true);
+    setFeedback(null);
+    try {
+      const res = await testRemoteIsolatedProxy({
+        baseUrl: proxyUrl.trim(),
+        token: proxyToken.trim(),
+        label: proxyLabel.trim() || undefined,
+      });
+      if (!res.ok) {
+        setFeedback({ ok: false, msg: res.error || "Remote connection test failed." });
+        return;
+      }
+      if (res.role !== "admin") {
+        setFeedback({
+          ok: false,
+          msg: `Reachable, but token role is "${res.role}". Control Plane requires an Admin token.`,
+        });
+        return;
+      }
+      setFeedback({
+        ok: true,
+        msg: `Test Passed (${res.baseUrl}) · role: ${res.role} · vault: ${
+          res.initialized ? (res.locked ? "locked" : "unlocked") : "uninitialized"
+        } · backend: ${res.backendKind}`,
+      });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        msg: err instanceof Error ? err.message : "Failed to test remote vaultd.",
       });
     } finally {
       setLoading(false);
@@ -362,11 +421,11 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
 
           {selectedPanel === "remote-proxy" && (
             <form onSubmit={handleConnectRemote} className="space-y-3.5">
-              {connected && status.remoteState?.baseUrl && (
+              {isConnectedToRemote && status.remoteState?.baseUrl && (
                 <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 text-emerald-200">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span className="font-mono">{status.remoteState.baseUrl}</span>
+                    <span className="font-mono">Connected: {status.remoteState.baseUrl}</span>
                   </div>
                   <button
                     type="button"
@@ -383,13 +442,13 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Remote / Local vaultd URL
+                  Remote vaultd URL
                 </label>
                 <input
                   type="url"
                   value={proxyUrl}
                   onChange={(e) => setProxyUrl(e.target.value)}
-                  placeholder="https://vault.example.com:8787"
+                  placeholder="https://vault.example.com:8787 (or http://127.0.0.1:8888 for mock)"
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-slate-100 font-mono focus:outline-none focus:border-violet-500"
                 />
               </div>
@@ -404,7 +463,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
                     type="password"
                     value={proxyToken}
                     onChange={(e) => setProxyToken(e.target.value)}
-                    placeholder="Paste Admin Bearer Token"
+                    placeholder="Paste Remote Admin Bearer Token"
                     className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-slate-100 font-mono focus:outline-none focus:border-violet-500"
                   />
                 </div>
@@ -420,13 +479,23 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
                 />
               </div>
 
-              <button
-                type="submit"
-                disabled={loading}
-                className="px-4 py-2 rounded-xl text-xs font-medium bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white"
-              >
-                {loading ? "Connecting..." : "Connect to vaultd"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handleTestRemote}
+                  disabled={loading}
+                  className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-600 disabled:opacity-60 text-slate-100"
+                >
+                  {loading ? "Testing..." : "Test Connection"}
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="px-4 py-2 rounded-xl text-xs font-medium bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white"
+                >
+                  {loading ? "Connecting..." : "Connect to Remote vaultd"}
+                </button>
+              </div>
             </form>
           )}
 
