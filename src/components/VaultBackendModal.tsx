@@ -448,7 +448,7 @@ export const VaultBackendModal: React.FC<VaultBackendModalProps> = ({
                   type="url"
                   value={proxyUrl}
                   onChange={(e) => setProxyUrl(e.target.value)}
-                  placeholder="https://vault.example.com:8787 (or http://127.0.0.1:8888 for mock)"
+                  placeholder="https://vault.example.com:8787"
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-slate-100 font-mono focus:outline-none focus:border-violet-500"
                 />
               </div>
