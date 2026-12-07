@@ -127,6 +127,6 @@ describe("MCP Server JSON-RPC Handler", () => {
       (auditResp?.result as { content: Array<{ text: string }> }).content[0].text
     );
     expect(auditPayload.verification.valid).toBe(true);
-    expect(auditPayload.verification.checkedCount).toBe(4); // init + seal + allowed + denied
+    expect(auditPayload.verification.checkedCount).toBe(5); // init + seal + intent + completed + denied
   });
 });

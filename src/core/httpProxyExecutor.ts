@@ -19,6 +19,7 @@ import {
 } from "./ssrfGuard";
 import type { RemoteProxyExecutor } from "./t3nAdapter";
 import {
+  ActorContext,
   EnclaveExecutionTrace,
   ExecutionMode,
   HttpMethod,
@@ -30,12 +31,14 @@ import {
 export interface HttpProxyRequest {
   credentialId: string;
   actor: string;
+  actorContext?: ActorContext;
   stepTitle: string;
   method: HttpMethod;
   url: string;
   headers?: Record<string, string>;
   body?: string;
   executionMode?: ExecutionMode;
+  attestationIdentity?: string;
   fetchImpl?: typeof fetch;
   dnsResolver?: DnsResolver;
   remoteExecutor?: RemoteProxyExecutor;
@@ -77,6 +80,8 @@ export async function executeHttpProxy(
   const { dekKey, record, ledger } = ctx;
   const startMs = Date.now();
   const executionMode = req.executionMode ?? "local-vault";
+  const authenticatedActor = req.actorContext?.actorId ?? req.actor;
+  const callerMetadata = req.actorContext?.callerMetadata;
 
   const plannerHeaders: Record<string, string> = {
     ...(req.headers ?? {}),
@@ -87,12 +92,19 @@ export async function executeHttpProxy(
   const recordDenied = async (
     statusCode: number,
     verdictEval: PolicyEvaluationResult,
-    targetUrl: string
+    targetUrl: string,
+    intentSeq?: number
   ): Promise<HttpProxyResponse> => {
     const reason = verdictEval.reason ?? "Blocked by Vault Policy";
     const audit = await ledger.append({
       executionMode,
-      actor: req.actor,
+      requestedProvider: executionMode,
+      effectiveProvider: executionMode,
+      attestationIdentity: req.attestationIdentity,
+      phase: statusCode >= 500 ? "FAILED" : "DENIED",
+      intentSeq,
+      actor: authenticatedActor,
+      callerMetadata,
       credentialId: record.id,
       credentialName: record.name,
       placeholder: record.placeholder,
@@ -197,6 +209,52 @@ export async function executeHttpProxy(
     }
   }
 
+  // Fail-closed guard: T3 modes must never silently fall back to local secret unsealing
+  if (
+    (executionMode === "t3-hardware-tee" || executionMode === "t3-remote-unattested") &&
+    !req.remoteExecutor &&
+    !req.dryRun &&
+    !req.sandboxResponder
+  ) {
+    return recordDenied(
+      503,
+      {
+        allowed: false,
+        ruleMatched: "T3_SESSION_OR_EXECUTOR_MISSING",
+        reason:
+          "T3 remote session, attestation, or executor is unavailable; refusing silent fallback to local execution (fail-closed).",
+        method: evaluation.method,
+        host: evaluation.host,
+        path: evaluation.path,
+      },
+      req.url
+    );
+  }
+
+  // Two-phase audit: commit REQUEST_INTENT before any remote or upstream side effect
+  const intentEntry = await ledger.append({
+    executionMode,
+    requestedProvider: executionMode,
+    effectiveProvider: executionMode,
+    attestationIdentity: req.attestationIdentity,
+    phase: "REQUEST_INTENT",
+    actor: authenticatedActor,
+    callerMetadata,
+    credentialId: record.id,
+    credentialName: record.name,
+    placeholder: record.placeholder,
+    method: req.method,
+    targetUrl: req.url,
+    egressHost: evaluation.host,
+    verdict: "ALLOWED",
+    policySummary,
+    requestPayloadForDigest: {
+      method: req.method,
+      url: req.url,
+      headers: plannerHeaders,
+    },
+  });
+
   // Remote TEE execution path: secret is NOT unsealed locally when remoteExecutor handles it
   if (req.remoteExecutor && !req.dryRun && !req.sandboxResponder) {
     let statusCode = 200;
@@ -225,14 +283,21 @@ export async function executeHttpProxy(
           host: evaluation.host,
           path: evaluation.path,
         },
-        req.url
+        req.url,
+        intentEntry.seq
       );
     }
 
     const sanitizedBody = scrubResponseForAgent(rawResponseBody, []);
     const audit = await ledger.append({
       executionMode,
-      actor: req.actor,
+      requestedProvider: executionMode,
+      effectiveProvider: executionMode,
+      attestationIdentity: req.attestationIdentity,
+      phase: "COMPLETED",
+      intentSeq: intentEntry.seq,
+      actor: authenticatedActor,
+      callerMetadata,
       credentialId: record.id,
       credentialName: record.name,
       placeholder: record.placeholder,
@@ -582,7 +647,12 @@ export async function executeHttpProxy(
 
   const audit = await ledger.append({
     executionMode,
-    actor: req.actor,
+    requestedProvider: executionMode,
+    effectiveProvider: executionMode,
+    phase: "COMPLETED",
+    intentSeq: intentEntry.seq,
+    actor: authenticatedActor,
+    callerMetadata,
     credentialId: record.id,
     credentialName: record.name,
     placeholder: record.placeholder,

@@ -79,7 +79,7 @@ describe("EnclaveVault", () => {
 
     const auditVerify = await vault.ledger.verifyChain();
     expect(auditVerify.valid).toBe(true);
-    expect(auditVerify.checkedCount).toBe(3); // VAULT_INIT + VAULT_SEAL + ALLOWED
+    expect(auditVerify.checkedCount).toBe(4); // VAULT_INIT + VAULT_SEAL + REQUEST_INTENT + COMPLETED
   });
 
   it("blocks DELETE and never invokes upstream fetch, and blocks execution when locked", async () => {

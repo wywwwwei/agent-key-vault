@@ -10,6 +10,7 @@ import {
 import { KeyValueStore, unifiedStorage } from "./storage";
 import {
   AuditEntry,
+  AuditPhase,
   AuditVerdict,
   ExecutionMode,
   LedgerVerificationResult,
@@ -30,6 +31,12 @@ export interface AppendAuditParams {
   targetUrl: string;
   egressHost: string;
   verdict: AuditVerdict;
+  phase?: AuditPhase;
+  intentSeq?: number;
+  requestedProvider?: ExecutionMode;
+  effectiveProvider?: ExecutionMode;
+  attestationIdentity?: string;
+  callerMetadata?: string;
   statusCode?: number;
   denyReason?: string;
   policySummary: string;
@@ -139,6 +146,12 @@ export class AuditLedger {
         targetUrl: params.targetUrl,
         egressHost: params.egressHost,
         verdict: params.verdict,
+        phase: params.phase,
+        intentSeq: params.intentSeq,
+        requestedProvider: params.requestedProvider,
+        effectiveProvider: params.effectiveProvider,
+        attestationIdentity: params.attestationIdentity,
+        callerMetadata: params.callerMetadata,
         statusCode: params.statusCode,
         denyReason: params.denyReason,
         policySummary: params.policySummary,
@@ -218,6 +231,12 @@ export class AuditLedger {
           targetUrl: entry.targetUrl,
           egressHost: entry.egressHost,
           verdict: entry.verdict,
+          phase: entry.phase,
+          intentSeq: entry.intentSeq,
+          requestedProvider: entry.requestedProvider,
+          effectiveProvider: entry.effectiveProvider,
+          attestationIdentity: entry.attestationIdentity,
+          callerMetadata: entry.callerMetadata,
           statusCode: entry.statusCode,
           denyReason: entry.denyReason,
           policySummary: entry.policySummary,

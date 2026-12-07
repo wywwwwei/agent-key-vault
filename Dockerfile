@@ -10,7 +10,9 @@ RUN npm run build:daemon
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
-ENV AGENT_VAULT_HOST=0.0.0.0
+# Default to loopback; for LAN/cloud exposure set AGENT_VAULT_HOST=0.0.0.0
+# together with AGENT_VAULT_TLS_CERT and AGENT_VAULT_TLS_KEY (or put TLS reverse proxy in front).
+ENV AGENT_VAULT_HOST=127.0.0.1
 ENV AGENT_VAULT_PORT=8787
 ENV AGENT_VAULT_PATH=/data/vault.json
 ENV AGENT_VAULT_DISABLE_KEYCHAIN=1

@@ -26,8 +26,8 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
     e.preventDefault();
     setError(null);
     if (initMode === "password") {
-      if (password.length < 6) {
-        setError("Master password must be at least 6 characters.");
+      if (password.length < 12) {
+        setError("Master password must be at least 12 characters.");
         return;
       }
       if (password !== confirmPassword) {
@@ -158,7 +158,7 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
                   </p>
                 )}
                 <div>
-                  <label className="block text-slate-400 mb-1">Master Password (&ge; 6 chars)</label>
+                  <label className="block text-slate-400 mb-1">Master Password (&ge; 12 chars)</label>
                   <input
                     type="password"
                     value={password}

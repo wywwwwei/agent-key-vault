@@ -7,6 +7,7 @@ import {
   RedactedSecretView,
   VaultInitOptions,
 } from "./enclaveVault";
+import { assertT3ProviderReady } from "./executionProvider";
 import {
   probeRemoteIsolatedProxy,
   RemoteIsolatedProxyBackend,
@@ -258,7 +259,7 @@ export class T3CloudEnclaveBackend extends BaseVaultBackend {
     this.t3nState = next;
   }
 
-  override executeProxy(
+  override async executeProxy(
     req: Omit<EnclaveHttpRequest, "executionMode">
   ): Promise<EnclaveHttpResponse> {
     const activeExecutor =
@@ -266,22 +267,35 @@ export class T3CloudEnclaveBackend extends BaseVaultBackend {
       this.remoteExecutor ??
       (this.t3nState.connected && getActiveT3nSession() ? executeT3nRemoteProxy : undefined);
 
+    let attestationIdentity: string | undefined;
+    if (!req.dryRun && !req.sandboxResponder) {
+      const readiness = assertT3ProviderReady({
+        connected: this.t3nState.connected,
+        attestationVerified: this.t3nState.attestationVerified,
+        hasActiveSession: Boolean(req.remoteExecutor || this.remoteExecutor || getActiveT3nSession()),
+        remoteExecutor: activeExecutor,
+        did: this.t3nState.did,
+      });
+      attestationIdentity = readiness.attestationIdentity;
+    }
+
     return this.vault.executeWithEnclaveProxy({
       ...req,
       remoteExecutor: activeExecutor,
+      attestationIdentity,
       executionMode: this.executionMode(),
     });
   }
 }
 
 /**
- * Coordinates switching between the default Local Vault backend and the
- * external Terminal 3 (T3N) backend while preserving the active unlocked
- * EnclaveVault session across backend switches.
+ * Coordinates switching between Local Vault, Remote Isolated Proxy, and Terminal 3 (T3N).
+ * Probe ONLY discovers availability; it never switches the active execution provider.
  */
 export class VaultBackendRegistry {
   private readonly sharedVault: EnclaveVault;
   private activeBackend: VaultBackend;
+  private lastT3nProbeState: T3nConnectionState | null = null;
 
   constructor(
     store: KeyValueStore = unifiedStorage,
@@ -293,6 +307,10 @@ export class VaultBackendRegistry {
 
   getBackend(): VaultBackend {
     return this.activeBackend;
+  }
+
+  getLastT3nProbeState(): T3nConnectionState | null {
+    return this.lastT3nProbeState;
   }
 
   switchToLocal(): VaultBackend {
@@ -315,11 +333,13 @@ export class VaultBackendRegistry {
     return state;
   }
 
+  /**
+   * Discovers/probes T3N node availability & hardware quotes ONLY.
+   * Does NOT change `activeBackend` (prevents probe from silently switching execution mode).
+   */
   async probeT3n(env: T3nEnvironment, customUrl?: string): Promise<T3nConnectionState> {
     const state = await probeT3nEnclave(env, customUrl);
-    if (state.connected) {
-      this.activeBackend = new T3CloudEnclaveBackend(this.sharedVault, state);
-    }
+    this.lastT3nProbeState = state;
     return state;
   }
 
@@ -330,6 +350,7 @@ export class VaultBackendRegistry {
     orgDid?: string;
   }): Promise<T3nConnectionState> {
     const state = await connectT3nWithPrivateKey(params);
+    this.lastT3nProbeState = state;
     this.activeBackend = new T3CloudEnclaveBackend(this.sharedVault, state);
     return state;
   }
@@ -340,7 +361,9 @@ export class VaultBackendRegistry {
     customUrl?: string;
   }): Promise<T3nConnectionState> {
     const state = await verifyT3nAgentApiKey(params);
-    this.activeBackend = new T3CloudEnclaveBackend(this.sharedVault, state);
+    this.lastT3nProbeState = state;
+    // Stateless API key has no ML-KEM session or hardware quote verification;
+    // do not activate T3 execution without an attested session.
     return state;
   }
 }

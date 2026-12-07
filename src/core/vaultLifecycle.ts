@@ -20,7 +20,12 @@ import {
   zeroizeBytes,
 } from "./crypto";
 import { BrowserBridgeKeychainProvider, KeychainProvider } from "./keychainTypes";
-import { KeyValueStore, unifiedStorage, VAULT_ENVELOPE_STORAGE_KEY } from "./storage";
+import {
+  KeyValueStore,
+  unifiedStorage,
+  VAULT_AUDIT_JOURNAL_STORAGE_KEY,
+  VAULT_ENVELOPE_STORAGE_KEY,
+} from "./storage";
 import {
   AuditEntry,
   InvalidMasterPasswordError,
@@ -36,6 +41,7 @@ import {
 } from "./types";
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+export const MIN_MASTER_PASSWORD_LENGTH = 12;
 
 export interface VaultInitOptions {
   mode?: "keychain" | "password";
@@ -109,20 +115,37 @@ export class VaultLifecycleManager {
 
     const adapter: AuditLedgerAdapter = {
       getEntries: async () => {
+        const rawJournal = await this.store.getItem(VAULT_AUDIT_JOURNAL_STORAGE_KEY);
+        if (rawJournal) {
+          const parsed = JSON.parse(rawJournal) as { entries?: AuditEntry[] };
+          return Array.isArray(parsed.entries) ? parsed.entries : [];
+        }
+        // Fallback migration for legacy vaults where entries lived inside vault.json
         const env = await this.readEnvelopeOptional();
         return env?.audit?.entries ?? [];
       },
       appendEntry: async (entry: AuditEntry) => {
-        const env = await this.readEnvelopeRequired();
-        const nextEnv: VaultEnvelopeV2 = {
-          ...env,
-          audit: {
-            signerPublicKeyJwk: env.audit?.signerPublicKeyJwk ?? entry.signerPublicKeyJwk,
-            wrappedSigningPrivateKey: env.audit?.wrappedSigningPrivateKey,
-            entries: [...(env.audit?.entries ?? []), entry],
-          },
-        };
-        await this.writeEnvelope(nextEnv);
+        if (this.store.updateItem) {
+          await this.store.updateItem(VAULT_AUDIT_JOURNAL_STORAGE_KEY, (current) => {
+            const parsed = current ? (JSON.parse(current) as { entries?: AuditEntry[] }) : {};
+            const existing = Array.isArray(parsed.entries) ? parsed.entries : [];
+            return JSON.stringify({ version: 1, entries: [...existing, entry] });
+          });
+          return;
+        }
+        const rawJournal = await this.store.getItem(VAULT_AUDIT_JOURNAL_STORAGE_KEY);
+        let existing: AuditEntry[] = [];
+        if (rawJournal) {
+          const parsed = JSON.parse(rawJournal) as { entries?: AuditEntry[] };
+          existing = Array.isArray(parsed.entries) ? parsed.entries : [];
+        } else {
+          const env = await this.readEnvelopeOptional();
+          existing = env?.audit?.entries ?? [];
+        }
+        await this.store.setItem(
+          VAULT_AUDIT_JOURNAL_STORAGE_KEY,
+          JSON.stringify({ version: 1, entries: [...existing, entry] })
+        );
       },
       getSignerIdentity: async () => {
         if (!this.signingIdentity) {
@@ -131,15 +154,10 @@ export class VaultLifecycleManager {
         return this.signingIdentity;
       },
       clearEntries: async () => {
-        const env = await this.readEnvelopeOptional();
-        if (!env) return;
-        await this.writeEnvelope({
-          ...env,
-          audit: {
-            ...env.audit,
-            entries: [],
-          },
-        });
+        await this.store.setItem(
+          VAULT_AUDIT_JOURNAL_STORAGE_KEY,
+          JSON.stringify({ version: 1, entries: [] })
+        );
       },
     };
 
@@ -327,8 +345,10 @@ export class VaultLifecycleManager {
         };
       } else {
         const password = options.masterPassword ?? "";
-        if (password.length < 6) {
-          throw new Error("Master password must be at least 6 characters.");
+        if (password.length < MIN_MASTER_PASSWORD_LENGTH) {
+          throw new Error(
+            `Master password must be at least ${MIN_MASTER_PASSWORD_LENGTH} characters.`
+          );
         }
         const algo = options.kdfAlgorithm ?? "argon2id";
         if (algo === "scrypt") {
@@ -455,8 +475,10 @@ export class VaultLifecycleManager {
   }
 
   async changeMasterPassword(oldPassword: string, newPassword: string): Promise<void> {
-    if (newPassword.length < 6) {
-      throw new Error("New master password must be at least 6 characters.");
+    if (newPassword.length < MIN_MASTER_PASSWORD_LENGTH) {
+      throw new Error(
+        `New master password must be at least ${MIN_MASTER_PASSWORD_LENGTH} characters.`
+      );
     }
 
     const envelope = await this.readEnvelopeRequired();

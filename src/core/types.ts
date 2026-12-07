@@ -10,6 +10,30 @@ export type ExecutionMode =
   | "t3-remote-unattested"
   | "t3-hardware-tee";
 
+export type ProviderLifecycleState =
+  | "discovered"
+  | "connected"
+  | "authenticated"
+  | "attested"
+  | "active";
+
+export interface ActorContext {
+  actorId: string;
+  sessionId: string;
+  scope: "admin" | "agent";
+  issuedAtMs: number;
+  expiresAtMs?: number;
+  callerMetadata?: string;
+}
+
+export type AuditPhase =
+  | "REQUEST_INTENT"
+  | "COMPLETED"
+  | "DENIED"
+  | "FAILED"
+  | "UNKNOWN"
+  | "VAULT_MUTATION";
+
 export type KdfAlgorithm = "os-keychain" | "argon2id" | "scrypt";
 
 export interface WrappedKeyBlob {
@@ -211,6 +235,12 @@ export interface AuditEntry {
   targetUrl: string;
   egressHost: string;
   verdict: AuditVerdict;
+  phase?: AuditPhase;
+  intentSeq?: number;
+  requestedProvider?: ExecutionMode;
+  effectiveProvider?: ExecutionMode;
+  attestationIdentity?: string;
+  callerMetadata?: string;
   statusCode?: number;
   denyReason?: string;
   policySummary: string;

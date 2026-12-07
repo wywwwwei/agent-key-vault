@@ -7,11 +7,14 @@ import {
 } from "./types";
 
 export const VAULT_ENVELOPE_STORAGE_KEY = "agent_key_vault_envelope_v2";
+export const VAULT_AUDIT_JOURNAL_STORAGE_KEY = "agent_key_vault_audit_journal_v1";
 
 export interface KeyValueStore {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
   removeItem(key: string): Promise<void>;
+  /** Optional atomic read-modify-write under store lock */
+  updateItem?(key: string, updater: (current: string | null) => string): Promise<void>;
 }
 
 const memoryBacking = new Map<string, string>();

@@ -13,7 +13,11 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { VAULT_ENVELOPE_STORAGE_KEY, type KeyValueStore } from "./storage";
+import {
+  VAULT_AUDIT_JOURNAL_STORAGE_KEY,
+  VAULT_ENVELOPE_STORAGE_KEY,
+  type KeyValueStore,
+} from "./storage";
 import {
   VaultCorruptedError,
   VaultFilePermissionError,
@@ -80,6 +84,7 @@ function sleepMs(ms: number): Promise<void> {
  */
 export class FileKeyValueStore implements KeyValueStore {
   readonly filePath: string;
+  readonly auditFilePath: string;
   private readonly lockPath: string;
   private readonly lockTimeoutMs: number;
   private readonly staleLockMs: number;
@@ -90,6 +95,7 @@ export class FileKeyValueStore implements KeyValueStore {
     options: FileStoreOptions = {}
   ) {
     this.filePath = filePath;
+    this.auditFilePath = `${filePath}.audit.json`;
     this.lockPath = `${filePath}.lock`;
     this.lockTimeoutMs = options.lockTimeoutMs ?? 5_000;
     this.staleLockMs = options.staleLockMs ?? 15_000;
@@ -203,10 +209,10 @@ export class FileKeyValueStore implements KeyValueStore {
     }
   }
 
-  private readRoot(): Record<string, unknown> | null {
+  private readRoot(targetPath: string = this.filePath): Record<string, unknown> | null {
     let raw: string;
     try {
-      raw = readFileSync(this.filePath, "utf8");
+      raw = readFileSync(targetPath, "utf8");
     } catch (err) {
       const code = getErrnoCode(err);
       if (code === "ENOENT") {
@@ -214,7 +220,7 @@ export class FileKeyValueStore implements KeyValueStore {
       }
       if (code === "EACCES" || code === "EPERM") {
         throw new VaultFilePermissionError(
-          `Permission denied reading vault file: ${this.filePath}`
+          `Permission denied reading vault file: ${targetPath}`
         );
       }
       throw new VaultFileReadError(
@@ -223,7 +229,7 @@ export class FileKeyValueStore implements KeyValueStore {
     }
 
     if (!raw.trim()) {
-      throw new VaultCorruptedError(`Vault file is empty or truncated: ${this.filePath}`);
+      throw new VaultCorruptedError(`Vault file is empty or truncated: ${targetPath}`);
     }
 
     let parsed: unknown;
@@ -231,18 +237,18 @@ export class FileKeyValueStore implements KeyValueStore {
       parsed = JSON.parse(raw);
     } catch (err) {
       throw new VaultCorruptedError(
-        `Vault file contains invalid JSON (${this.filePath}): ${err instanceof Error ? err.message : String(err)}`
+        `Vault file contains invalid JSON (${targetPath}): ${err instanceof Error ? err.message : String(err)}`
       );
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new VaultCorruptedError(`Vault file root must be a JSON object: ${this.filePath}`);
+      throw new VaultCorruptedError(`Vault file root must be a JSON object: ${targetPath}`);
     }
     return parsed as Record<string, unknown>;
   }
 
-  private writeAtomic(payload: unknown): void {
+  private writeAtomic(payload: unknown, targetPath: string = this.filePath): void {
     const dir = this.ensureDirSecure();
-    const tmpPath = `${this.filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    const tmpPath = `${targetPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
     const serialized = JSON.stringify(payload, null, 2);
 
     try {
@@ -253,9 +259,9 @@ export class FileKeyValueStore implements KeyValueStore {
       } finally {
         closeSync(fd);
       }
-      renameSync(tmpPath, this.filePath);
+      renameSync(tmpPath, targetPath);
       try {
-        chmodSync(this.filePath, 0o600);
+        chmodSync(targetPath, 0o600);
       } catch {
         // Ignore on non-POSIX filesystems
       }
@@ -279,7 +285,7 @@ export class FileKeyValueStore implements KeyValueStore {
       const code = getErrnoCode(err);
       if (code === "EACCES" || code === "EPERM") {
         throw new VaultFilePermissionError(
-          `Permission denied writing vault file: ${this.filePath}`
+          `Permission denied writing vault file: ${targetPath}`
         );
       }
       throw err;
@@ -337,6 +343,11 @@ export class FileKeyValueStore implements KeyValueStore {
   }
 
   async getItem(key: string): Promise<string | null> {
+    if (key === VAULT_AUDIT_JOURNAL_STORAGE_KEY) {
+      const auditRoot = this.readRoot(this.auditFilePath);
+      return auditRoot ? JSON.stringify(auditRoot) : null;
+    }
+
     const root = this.readRoot();
     if (!root) return null;
 
@@ -349,6 +360,12 @@ export class FileKeyValueStore implements KeyValueStore {
 
   async setItem(key: string, value: string): Promise<void> {
     await this.withWriteLock(async () => {
+      if (key === VAULT_AUDIT_JOURNAL_STORAGE_KEY) {
+        const incoming = JSON.parse(value) as Record<string, unknown>;
+        this.writeAtomic(incoming, this.auditFilePath);
+        return;
+      }
+
       if (key === VAULT_ENVELOPE_STORAGE_KEY) {
         const incoming = JSON.parse(value) as Record<string, unknown>;
         const existing = this.readRoot();
@@ -377,8 +394,40 @@ export class FileKeyValueStore implements KeyValueStore {
     });
   }
 
+  async updateItem(key: string, updater: (current: string | null) => string): Promise<void> {
+    await this.withWriteLock(async () => {
+      if (key === VAULT_AUDIT_JOURNAL_STORAGE_KEY) {
+        const currentObj = this.readRoot(this.auditFilePath);
+        const nextStr = updater(currentObj ? JSON.stringify(currentObj) : null);
+        this.writeAtomic(JSON.parse(nextStr) as Record<string, unknown>, this.auditFilePath);
+        return;
+      }
+      if (key === VAULT_ENVELOPE_STORAGE_KEY) {
+        const currentObj = this.readRoot();
+        const nextStr = updater(currentObj ? JSON.stringify(currentObj) : null);
+        this.writeAtomic(JSON.parse(nextStr) as Record<string, unknown>);
+        return;
+      }
+      const root = this.readRoot() ?? {};
+      const currentVal = typeof root[key] === "string" ? (root[key] as string) : null;
+      root[key] = updater(currentVal);
+      this.writeAtomic(root);
+    });
+  }
+
   async removeItem(key: string): Promise<void> {
     await this.withWriteLock(async () => {
+      if (key === VAULT_AUDIT_JOURNAL_STORAGE_KEY) {
+        try {
+          unlinkSync(this.auditFilePath);
+        } catch (err) {
+          const code = getErrnoCode(err);
+          if (code === "ENOENT") return;
+          throw err;
+        }
+        return;
+      }
+
       if (key === VAULT_ENVELOPE_STORAGE_KEY) {
         try {
           unlinkSync(this.filePath);

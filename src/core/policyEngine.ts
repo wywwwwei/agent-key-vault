@@ -5,6 +5,7 @@ import {
   HttpMethod,
   PolicyEvaluationResult,
   ServiceKind,
+  VaultCorruptedError,
 } from "./types";
 
 const rateWindowMap = new Map<string, number[]>();
@@ -40,56 +41,95 @@ export class InMemoryRateLimitStore implements RateLimitStore {
 export const RATE_LIMIT_STORAGE_KEY = "agent_key_vault_rate_limits_v1";
 
 /**
- * Persistent sliding-window rate limiter backed by `KeyValueStore` so
- * rate-limit quotas survive process restarts and can be shared via a sidecar store.
+ * Atomic, Fail-Closed persistent sliding-window rate limiter backed by `KeyValueStore`:
+ * - Serializes concurrent `consume()` calls via in-process queue + `store.updateItem` file lock.
+ * - Fails closed (`VaultCorruptedError`) if persisted state is malformed/corrupted.
  */
 export class PersistentRateLimitStore implements RateLimitStore {
   private readonly store: KeyValueStore;
   private readonly storageKey: string;
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(store: KeyValueStore, storageKey: string = RATE_LIMIT_STORAGE_KEY) {
     this.store = store;
     this.storageKey = storageKey;
   }
 
-  private async readMap(): Promise<Record<string, number[]>> {
+  private withMutex<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private parseMapStrict(raw: string | null): Record<string, number[]> {
+    if (!raw) return {};
+    let parsed: unknown;
     try {
-      const raw = await this.store.getItem(this.storageKey);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, number[]>;
-      }
-    } catch {
-      // Treat unreadable rate-limit cache as empty window rather than breaking vault
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new VaultCorruptedError(
+        `Rate-limit state is corrupted (fail-closed): ${err instanceof Error ? err.message : String(err)}`
+      );
     }
-    return {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new VaultCorruptedError("Rate-limit state root must be a JSON object (fail-closed).");
+    }
+    return parsed as Record<string, number[]>;
   }
 
   async consume(credentialId: string, limitPerMinute: number, nowMs = Date.now()): Promise<boolean> {
-    const map = await this.readMap();
-    const recent = (Array.isArray(map[credentialId]) ? map[credentialId] : []).filter(
-      (t) => typeof t === "number" && nowMs - t < 60_000
-    );
-    if (recent.length >= limitPerMinute) {
+    return this.withMutex(async () => {
+      let allowed = false;
+      if (this.store.updateItem) {
+        await this.store.updateItem(this.storageKey, (raw) => {
+          const map = this.parseMapStrict(raw);
+          const recent = (Array.isArray(map[credentialId]) ? map[credentialId] : []).filter(
+            (t) => typeof t === "number" && nowMs - t < 60_000
+          );
+          if (recent.length >= limitPerMinute) {
+            map[credentialId] = recent;
+            allowed = false;
+            return JSON.stringify(map);
+          }
+          recent.push(nowMs);
+          map[credentialId] = recent;
+          allowed = true;
+          return JSON.stringify(map);
+        });
+        return allowed;
+      }
+
+      const raw = await this.store.getItem(this.storageKey);
+      const map = this.parseMapStrict(raw);
+      const recent = (Array.isArray(map[credentialId]) ? map[credentialId] : []).filter(
+        (t) => typeof t === "number" && nowMs - t < 60_000
+      );
+      if (recent.length >= limitPerMinute) {
+        map[credentialId] = recent;
+        await this.store.setItem(this.storageKey, JSON.stringify(map));
+        return false;
+      }
+      recent.push(nowMs);
       map[credentialId] = recent;
       await this.store.setItem(this.storageKey, JSON.stringify(map));
-      return false;
-    }
-    recent.push(nowMs);
-    map[credentialId] = recent;
-    await this.store.setItem(this.storageKey, JSON.stringify(map));
-    return true;
+      return true;
+    });
   }
 
   async clear(credentialId?: string): Promise<void> {
-    if (!credentialId) {
-      await this.store.removeItem(this.storageKey);
-      return;
-    }
-    const map = await this.readMap();
-    delete map[credentialId];
-    await this.store.setItem(this.storageKey, JSON.stringify(map));
+    return this.withMutex(async () => {
+      if (!credentialId) {
+        await this.store.removeItem(this.storageKey);
+        return;
+      }
+      const raw = await this.store.getItem(this.storageKey);
+      const map = this.parseMapStrict(raw);
+      delete map[credentialId];
+      await this.store.setItem(this.storageKey, JSON.stringify(map));
+    });
   }
 }
 

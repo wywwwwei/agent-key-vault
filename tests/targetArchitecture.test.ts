@@ -1,0 +1,228 @@
+import * as http from "node:http";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EnclaveVault } from "../src/core/enclaveVault";
+import { ProviderUnavailableError } from "../src/core/executionProvider";
+import { FileKeyValueStore } from "../src/core/fileStore";
+import { MemoryKeychainProvider } from "../src/core/keychainTypes";
+import { clearRateLimitWindow, PersistentRateLimitStore } from "../src/core/policyEngine";
+import {
+  probeRemoteIsolatedProxy,
+  RemoteIsolatedProxyBackend,
+} from "../src/core/remoteProxyBackend";
+import { createMemoryStore } from "../src/core/storage";
+import { VaultCorruptedError } from "../src/core/types";
+import { T3CloudEnclaveBackend, VaultBackendRegistry } from "../src/core/vaultBackend";
+import {
+  createIsolatedDaemonHandler,
+  resolveDaemonServerTransport,
+} from "../src/daemon/server";
+
+const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
+
+describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    clearRateLimitWindow();
+    tempDir = mkdtempSync(join(tmpdir(), "agent-vault-arch-"));
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("P0-R1: probeT3n does not switch active backend, and T3 fails closed without session/attestation/executor", async () => {
+    const registry = new VaultBackendRegistry(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+
+    // Probing unreachable/unattested T3 leaves activeBackend on local-vault
+    await registry.probeT3n("testnet", "http://127.0.0.1:1");
+    expect(registry.getBackend().getStatus().kind).toBe("local-vault");
+
+    // T3CloudEnclaveBackend without attestation/session/executor MUST fail closed, never fall back locally
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "keychain" });
+    const cred = await vault.addSecret({
+      name: "T3 Secret",
+      service: "github",
+      secretValue: "ghp_T3NeverFallbackLocal1234",
+    });
+
+    const unattestedT3 = new T3CloudEnclaveBackend(vault, {
+      connected: true,
+      environment: "testnet",
+      nodeUrl: "https://testnet.t3n.network",
+      attestationVerified: false,
+    });
+    await expect(
+      unattestedT3.executeProxy({
+        credentialId: cred.id,
+        actor: "agent:test",
+        stepTitle: "Must not fall back to local",
+        method: "GET",
+        url: "https://api.github.com/repos/a/b/issues",
+      })
+    ).rejects.toThrow(ProviderUnavailableError);
+
+    const noExecutorT3 = new T3CloudEnclaveBackend(vault, {
+      connected: true,
+      environment: "testnet",
+      nodeUrl: "https://testnet.t3n.network",
+      attestationVerified: true,
+    });
+    await expect(
+      noExecutorT3.executeProxy({
+        credentialId: cred.id,
+        actor: "agent:test",
+        stepTitle: "Missing executor must fail closed",
+        method: "GET",
+        url: "https://api.github.com/repos/a/b/issues",
+      })
+    ).rejects.toThrow(ProviderUnavailableError);
+  });
+
+  it("P0-R2: rejects plaintext http:// on non-loopback remote proxy and non-loopback daemon startup", async () => {
+    const lanProbe = await probeRemoteIsolatedProxy({
+      baseUrl: "http://192.168.1.50:8787",
+      token: "tok_1234",
+    });
+    expect(lanProbe.connected).toBe(false);
+    expect(lanProbe.error).toContain("https://");
+
+    expect(
+      () =>
+        new RemoteIsolatedProxyBackend({
+          baseUrl: "http://vault.aliyun-example.com:8787",
+          token: "tok_1234",
+        })
+    ).toThrow(/https:\/\//);
+
+    // Loopback HTTP remains allowed for local vaultd IPC
+    expect(
+      () =>
+        new RemoteIsolatedProxyBackend({
+          baseUrl: "http://127.0.0.1:8787",
+          token: "tok_1234",
+        })
+    ).not.toThrow();
+
+    // Non-loopback daemon bind without TLS fails closed
+    expect(() => resolveDaemonServerTransport("0.0.0.0", {})).toThrow(/Refusing to start plaintext HTTP/);
+    expect(() => resolveDaemonServerTransport("192.168.1.10", {})).toThrow(/Refusing to start plaintext HTTP/);
+    expect(resolveDaemonServerTransport("127.0.0.1", {}).protocol).toBe("http");
+  });
+
+  it("P0-R5: daemon binds authoritative actor from verified token (ignores forged body.actor)", async () => {
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "keychain" });
+    const cred = await vault.addSecret({
+      name: "Actor Test",
+      service: "github",
+      secretValue: "ghp_ActorTestSecret12345",
+    });
+
+    const handler = createIsolatedDaemonHandler({
+      vault,
+      adminToken: "adm_tok_123",
+      agentToken: "agt_tok_456",
+      agentId: "agent:ci-runner",
+    });
+    const server = http.createServer((req, res) => {
+      void handler(req, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+
+    try {
+      // Agent attempts to forge actor="owner:admin" in request body
+      const res = await fetch(`${baseUrl}/v1/proxy/execute`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer agt_tok_456",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          credentialId: cred.id,
+          actor: "owner:admin",
+          method: "DELETE",
+          url: "https://api.github.com/repos/a/b/issues/1",
+        }),
+      });
+      expect(res.status).toBe(200);
+
+      const entries = await vault.ledger.getEntries();
+      const last = entries[entries.length - 1];
+      expect(last.actor).toBe("agent:ci-runner");
+      expect(last.callerMetadata).toBe("owner:admin");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("P0-R5: PersistentRateLimitStore serializes concurrent consume() calls and fails closed on corruption", async () => {
+    const rateFile = join(tempDir, "ratelimits.json");
+    const store = new FileKeyValueStore(rateFile);
+    const limiter = new PersistentRateLimitStore(store);
+
+    const results = await Promise.all(
+      Array.from({ length: 25 }, () => limiter.consume("cred_1", 5, 1_000_000))
+    );
+    const allowedCount = results.filter(Boolean).length;
+    expect(allowedCount).toBe(5);
+
+    // Corrupted rate-limit file must fail closed (VaultCorruptedError)
+    writeFileSync(rateFile, "{ corrupted_json", "utf8");
+    await expect(limiter.consume("cred_1", 5, 1_000_000)).rejects.toThrow(VaultCorruptedError);
+  });
+
+  it("Structural #4: separates AuditJournal into vault.json.audit.json and logs REQUEST_INTENT + COMPLETED", async () => {
+    const vaultPath = join(tempDir, "vault.json");
+    const store = new FileKeyValueStore(vaultPath);
+    const vault = new EnclaveVault(store, {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "keychain" });
+    const cred = await vault.addSecret({
+      name: "Journal Test",
+      service: "custom",
+      secretValue: "sk_journal_123456",
+    });
+
+    const revBefore = JSON.parse(readFileSync(vaultPath, "utf8")).revision;
+
+    const okFetch: typeof fetch = async () => new Response(JSON.stringify({ ok: true }), { status: 200 });
+    const res = await vault.executeWithEnclaveProxy({
+      credentialId: cred.id,
+      actor: "agent:journal",
+      stepTitle: "Journal separation test",
+      method: "GET",
+      url: "https://api.example.com/v1/items",
+      fetchImpl: okFetch,
+    });
+    expect(res.allowed).toBe(true);
+
+    // Main vault.json revision MUST NOT have changed during proxy execution!
+    const vaultJsonAfter = JSON.parse(readFileSync(vaultPath, "utf8"));
+    expect(vaultJsonAfter.revision).toBe(revBefore);
+
+    // Audit entries live in vault.json.audit.json and contain REQUEST_INTENT + COMPLETED
+    const auditJournal = JSON.parse(readFileSync(`${vaultPath}.audit.json`, "utf8"));
+    const phases = auditJournal.entries.map((e: { phase?: string }) => e.phase);
+    expect(phases).toContain("REQUEST_INTENT");
+    expect(phases).toContain("COMPLETED");
+    expect((await vault.ledger.verifyChain()).valid).toBe(true);
+  });
+});

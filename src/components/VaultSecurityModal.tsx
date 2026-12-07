@@ -41,8 +41,8 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    if (newPw.length < 6) {
-      setFeedback({ ok: false, msg: "New master password must be at least 6 characters." });
+    if (newPw.length < 12) {
+      setFeedback({ ok: false, msg: "New master password must be at least 12 characters." });
       return;
     }
     if (newPw !== confirmPw) {

@@ -1,5 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
+import * as https from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { EnclaveVault } from "../core/enclaveVault";
@@ -7,16 +9,48 @@ import { FileKeyValueStore, getDefaultVaultFilePath } from "../core/fileStore";
 import { createNodeKeychainProvider } from "../core/nodeKeychain";
 import { createNodeDnsResolver, createNodePinnedFetch } from "../core/nodeNetworkTransport";
 import { PersistentRateLimitStore } from "../core/policyEngine";
-import { CredentialPolicy, HttpMethod, VaultError } from "../core/types";
+import { isLoopbackHostname } from "../core/remoteProxyBackend";
+import { ActorContext, CredentialPolicy, HttpMethod, VaultError } from "../core/types";
 
 export interface IsolatedDaemonOptions {
   vault: EnclaveVault;
   adminToken: string;
   agentToken: string;
+  agentId?: string;
   allowedCorsOrigins?: string[];
 }
 
 export type DaemonRole = "admin" | "agent";
+
+export interface DaemonTlsOptions {
+  certPath?: string;
+  keyPath?: string;
+  allowInsecureHttp?: boolean;
+}
+
+export function resolveDaemonServerTransport(
+  host: string,
+  tls: DaemonTlsOptions = {}
+): { protocol: "http" | "https"; cert?: Buffer; key?: Buffer } {
+  const hasCert = Boolean(tls.certPath && tls.keyPath);
+  if (hasCert) {
+    const cert = readFileSync(tls.certPath!);
+    const key = readFileSync(tls.keyPath!);
+    return { protocol: "https", cert, key };
+  }
+
+  if (isLoopbackHostname(host)) {
+    return { protocol: "http" };
+  }
+
+  if (tls.allowInsecureHttp) {
+    return { protocol: "http" };
+  }
+
+  throw new Error(
+    `Refusing to start plaintext HTTP daemon on non-loopback host "${host}". Supply AGENT_VAULT_TLS_CERT and AGENT_VAULT_TLS_KEY, or bind 127.0.0.1.`
+  );
+}
 
 function safeTokenEquals(a: string | undefined, b: string): boolean {
   if (!a || !b) return false;
@@ -235,9 +269,24 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
 
       if (method === "POST" && path === "/v1/proxy/execute") {
         const body = await readJsonBody(req);
+        const nowMs = Date.now();
+        // Authoritative actor is derived strictly from the authenticated token, never body.actor
+        const actorId =
+          role === "admin"
+            ? "owner:admin"
+            : options.agentId || "agent:scoped-token";
+        const actorContext: ActorContext = {
+          actorId,
+          sessionId: `${role}:${nowMs.toString(36)}`,
+          scope: role,
+          issuedAtMs: nowMs,
+          callerMetadata: typeof body.actor === "string" ? body.actor : undefined,
+        };
+
         const result = await vault.executeWithEnclaveProxy({
           credentialId: String(body.credentialId || ""),
-          actor: String(body.actor || `daemon:${role}`),
+          actor: actorContext.actorId,
+          actorContext,
           stepTitle: String(body.stepTitle || "Remote Isolated Proxy Execution"),
           method: String(body.method || "GET").toUpperCase() as HttpMethod,
           url: String(body.url || ""),
@@ -350,23 +399,74 @@ export async function startIsolatedDaemon() {
 
   const host = process.env.AGENT_VAULT_HOST || "127.0.0.1";
   const port = Number(process.env.AGENT_VAULT_PORT || "8787");
+  const transport = resolveDaemonServerTransport(host, {
+    certPath: process.env.AGENT_VAULT_TLS_CERT,
+    keyPath: process.env.AGENT_VAULT_TLS_KEY,
+    allowInsecureHttp: process.env.AGENT_VAULT_ALLOW_INSECURE_HTTP === "1",
+  });
 
   const handler = createIsolatedDaemonHandler({
     vault,
     adminToken,
     agentToken,
+    agentId: process.env.AGENT_VAULT_AGENT_ID,
     allowedCorsOrigins,
   });
 
-  const server = http.createServer((req, res) => {
-    void handler(req, res);
-  });
+  const server =
+    transport.protocol === "https"
+      ? https.createServer({ cert: transport.cert, key: transport.key }, (req, res) => {
+          void handler(req, res);
+        })
+      : http.createServer((req, res) => {
+          void handler(req, res);
+        });
+
+  const discoveryPath = `${vaultPath}.vaultd.json`;
 
   await new Promise<void>((resolve) => {
     server.listen(port, host, () => {
-      console.error(`[agent-vault-daemon] Listening on http://${host}:${port}`);
+      const addr = server.address();
+      const boundPort = addr && typeof addr !== "string" ? addr.port : port;
+      const baseUrl = `${transport.protocol}://${host === "0.0.0.0" ? "127.0.0.1" : host}:${boundPort}`;
+      try {
+        writeFileSync(
+          discoveryPath,
+          JSON.stringify(
+            {
+              pid: process.pid,
+              baseUrl,
+              adminToken,
+              startedAtMs: Date.now(),
+            },
+            null,
+            2
+          ),
+          { encoding: "utf8", mode: 0o600 }
+        );
+      } catch {
+        // Ignore discovery write failure on read-only paths
+      }
+      console.error(`[agent-vault-daemon] Listening on ${baseUrl}`);
       resolve();
     });
+  });
+
+  const cleanupDiscovery = () => {
+    try {
+      unlinkSync(discoveryPath);
+    } catch {
+      // ignore
+    }
+  };
+  server.on("close", cleanupDiscovery);
+  process.once("SIGINT", () => {
+    cleanupDiscovery();
+    process.exit(0);
+  });
+  process.once("SIGTERM", () => {
+    cleanupDiscovery();
+    process.exit(0);
   });
 
   return server;

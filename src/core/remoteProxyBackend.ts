@@ -26,15 +26,31 @@ export interface RemoteProxyConnectParams {
   label?: string;
 }
 
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return lower === "127.0.0.1" || lower === "::1" || lower === "localhost";
+}
+
+export function assertSecureRemoteProxyUrl(rawUrl: string): string {
+  const normalizedUrl = rawUrl.trim().replace(/\/+$/, "");
+  const parsed = new URL(normalizedUrl);
+  if (parsed.protocol === "https:") {
+    return normalizedUrl;
+  }
+  if (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)) {
+    return normalizedUrl;
+  }
+  throw new Error(
+    `Insecure http:// remote proxy URL "${normalizedUrl}" rejected for non-loopback host. Use https:// (TLS) for LAN/cloud deployments.`
+  );
+}
+
 export async function probeRemoteIsolatedProxy(
   params: RemoteProxyConnectParams
 ): Promise<RemoteProxyConnectionState> {
-  const normalizedUrl = params.baseUrl.trim().replace(/\/+$/, "");
+  const rawNormalized = params.baseUrl.trim().replace(/\/+$/, "");
   try {
-    const parsed = new URL(normalizedUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new Error("Remote proxy URL must use http:// or https://");
-    }
+    const normalizedUrl = assertSecureRemoteProxyUrl(rawNormalized);
     const res = await fetch(`${normalizedUrl}/v1/health`, {
       headers: {
         Authorization: `Bearer ${params.token.trim()}`,
@@ -64,7 +80,7 @@ export async function probeRemoteIsolatedProxy(
   } catch (err) {
     return {
       connected: false,
-      baseUrl: normalizedUrl,
+      baseUrl: rawNormalized,
       label: params.label,
       lastCheckedMs: Date.now(),
       error: err instanceof Error ? err.message : "Failed to reach Remote Isolated Proxy",
@@ -84,7 +100,7 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
   private state: RemoteProxyConnectionState;
 
   constructor(params: RemoteProxyConnectParams, initialState?: RemoteProxyConnectionState) {
-    this.baseUrl = params.baseUrl.trim().replace(/\/+$/, "");
+    this.baseUrl = assertSecureRemoteProxyUrl(params.baseUrl);
     this.token = params.token.trim();
     this.state = initialState ?? {
       connected: true,
