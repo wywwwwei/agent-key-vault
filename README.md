@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md) | [Security Model](./SECURITY_MODEL.md)
 
-**A placeholder-based AI Agent credential vault & API policy firewall.** Runs locally by default with **Local Vault + Local MCP Server** (for Cursor, Claude Desktop, Antigravity, OpenClaw), supports a **Self-Hosted Isolated Proxy** daemon (Docker / LAN / cloud) and **Terminal 3** (labeled **TEE** only when hardware quote attestation is cryptographically verified), plus a **Web Control Plane** and optional **Chrome MV3 Extension**.
+**A placeholder-based AI Agent credential vault & API policy firewall.** Runs locally by default with **Authoritative `vaultd` Daemon + Thin Web Control Plane + Local MCP Server** (for Cursor, Claude Desktop, Antigravity, OpenClaw), and supports **Self-Hosted Remote `vaultd`** (Docker / LAN / cloud with TLS) and **Terminal 3** (labeled **TEE** only when hardware quote attestation is cryptographically verified).
 
 ---
 
@@ -17,10 +17,10 @@ AI Agents need to call third-party APIs and internal services—but placing raw 
    - AI Agents and MCP `vault_list_capabilities` receive **only** `{{vault.*}}` placeholders, `last4` character tails, and policy summaries—never raw secrets.
    - `scrubResponseForAgent()` (`responseScrubber.ts`) strips raw, JSON-escaped, URL-encoded, and Base64/Base64url secret variants plus common token patterns from upstream HTTP responses before returning text to the Agent *(defense-in-depth layer, not the core security boundary)*.
 3. **Pluggable `VaultBackend` Abstraction (3-Tier)**:
-   - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, stored in `~/.agent-key-vault/vault.json`, `localStorage`, or `chrome.storage.local`. *Not a hardware TEE.*
-   - **`remote-isolated-proxy` (Self-Hosted Isolated Proxy)**: Standalone HTTP/Docker daemon (`dist-daemon/server.mjs`) running in a separate container, LAN host, or cloud server (e.g. Aliyun ECS) with Admin/Agent role-separated Bearer tokens—isolating keys and DEK from the local Agent's OS user.
+   - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, stored in `~/.agent-key-vault/vault.json` (managed by `vaultd` / CLI / MCP). *Not a hardware TEE.*
+   - **`remote-isolated-proxy` (Self-Hosted Isolated Proxy)**: Standalone HTTP/HTTPS/Docker daemon (`dist-daemon/server.mjs`) running on loopback or a separate container, LAN host, or cloud server (e.g. Aliyun ECS) with Admin/Agent role-separated Bearer tokens—serving the Thin Web Control Plane and isolating keys/DEK from the local Agent's OS user.
    - **`t3-remote-unattested` / `t3-hardware-tee` (Terminal 3 via lazy-loaded `@terminal3/t3n-sdk`)**: Connects to a Terminal 3 node (`testnet` / `sandbox` / `production`). Labeled as **TEE** (`t3-hardware-tee`) **only** when a pinned `TrustAnchor` is present and hardware attestation verification (`verifyDkgAttestation` / attested `T3nClient.handshake()`) succeeds; otherwise labeled `T3 Remote (Unattested)`.
-4. **Hash-Chained & Signed Audit Log**: Every vault change, allowed request, and policy denial is appended to a **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256**. Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when verified against an externally stored head hash or attested remote TEE signer).
+4. **Hash-Chained & Signed Audit Log (`vault.json.audit.json`)**: Every vault change, allowed request, and policy denial is appended to a separated **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256** (with two-phase `REQUEST_INTENT` + `COMPLETED`/`FAILED`/`DENIED` logging). Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when verified against an externally stored head hash or attested remote TEE signer).
 
 ---
 
@@ -31,7 +31,7 @@ For the full threat analysis, see **[SECURITY_MODEL.md](./SECURITY_MODEL.md)**.
 ### In Scope (What Agent Key Vault Defends Against)
 - **Prompt Injection trying to leak credentials**: The AI Agent context holds only `{{vault.*}}` placeholders and `last4` masks; upstream responses are scrubbed before returning to the Agent.
 - **Agent directly reading raw credentials**: No UI view, API, or MCP tool returns raw secret values or ciphertext to the Agent.
-- **Agent sending authenticated requests to unauthorized hosts or internal networks (SSRF / DNS Rebinding / Open Redirects)**: `evaluatePolicy()` + `ssrfGuard.ts` block private/loopback/link-local/ULA/CGNAT/Cloud Metadata IPs, disable automatic redirects by default, block HTTPS→HTTP downgrades, strip auth headers on cross-origin redirects, and enforce timeout/body-size limits. **Full Fail-Closed DNS resolution and IP-pinned TCP/TLS connections apply ONLY to Node.js / MCP / Daemon (`vaultd`) execution paths** (`nodeNetworkTransport.ts`); browser/extension direct `fetch` cannot pin OS DNS sockets and should route execution through `vaultd` or a trusted Remote Proxy.
+- **Agent sending authenticated requests to unauthorized hosts or internal networks (SSRF / DNS Rebinding / Open Redirects)**: `evaluatePolicy()` + `ssrfGuard.ts` block private/loopback/link-local/ULA/CGNAT/Cloud Metadata IPs, disable automatic redirects by default, block HTTPS→HTTP downgrades, strip auth headers on cross-origin redirects, and enforce timeout/body-size limits. **Full Fail-Closed DNS resolution and IP-pinned TCP/TLS connections apply ONLY to Node.js / MCP / Daemon (`vaultd`) execution paths** (`nodeNetworkTransport.ts`); the Thin Web Control Plane delegates all execution to `vaultd` so browser `fetch` never makes direct upstream requests.
 - **Agent executing `DELETE` or high-risk write requests**: `readOnly` (`GET`/`HEAD` only), `blockDelete`, `blockedPathPatterns` (`/delete`, `/settings`, `/keys`, `/hooks`, `/transfer`), and `allowedPathPrefixes` reject unauthorized requests (`403 DENIED`) before secret unsealing.
 - **Offline copy of `vault.json`**: `vault.json` stores only Secret ciphertexts, AES-GCM nonces, KDF salt/parameters, `wrappedDek`, and policy/audit metadata—without the macOS Keychain KEK or Master Password, an offline copy cannot be decrypted.
 
@@ -48,23 +48,19 @@ For the full threat analysis, see **[SECURITY_MODEL.md](./SECURITY_MODEL.md)**.
 
 ```mermaid
 flowchart LR
-    U["User<br/>(Web UI / Chrome Ext)"] -->|"Add Key + Set Allowed Hosts & Read-Only"| UI["Vault Control Plane<br/>(Credentials + Audit Log)"]
-    UI <-->|"Shared ~/.agent-key-vault/vault.json<br/>(via Local Bridge)"| VB["VaultBackend Abstraction"]
+    U["User<br/>(Thin Web Control Plane)"] -->|"Admin Bearer: Add Key + Policies"| VD["Authoritative vaultd Daemon<br/>(Node.js, 127.0.0.1:8787 / TLS)"]
+    CLI["Vault CLI<br/>(status / lock / passwd / rotate-dek)"] -->|"Routes via .vaultd.json"| VD
 
     A["External AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(holds {{vault.*}} placeholder only)"| MCP["Local MCP Server<br/>(dist-mcp/server.mjs)"]
-    MCP --> VB
+    MCP -->|"Agent Bearer via .vaultd.json"| VD
 
-    VB -->|"Default: local-vault (Software)"| LV["Local Vault<br/>(AES-256-GCM + ECDSA P-256)"]
-    VB -->|"Isolated Daemon (Docker/LAN/Cloud)"| RP["Self-Hosted Isolated Proxy<br/>(remote-isolated-proxy)"]
-    VB -->|"Optional External TEE"| T3["Terminal 3 Backend<br/>(t3-hardware-tee if attested /<br/>t3-remote-unattested otherwise)"]
+    VD -->|"EnclaveVault + Keychain/Argon2id"| FW{"Policy Firewall<br/>(Read-Only / No-Delete / Egress Allowlist)"}
+    VD -->|"Optional External TEE"| T3["Terminal 3 Backend<br/>(Fail-Closed ExecutionProvider)"]
 
-    LV --> FW{"Policy Firewall<br/>(Read-Only / No-Delete / Egress Allowlist)"}
-    RP --> FW
-    T3 --> FW
-
-    FW -- "Denied" --> LOG["Hash-Chained Audit Log (403 DENIED)"]
-    FW -- "Allowed" --> API["Target HTTPS API"] -->|"Scrubbed Response"| A
+    FW -- "Denied" --> LOG["Separated AuditJournal<br/>(vault.json.audit.json)"]
+    FW -- "Allowed (DNS Pinning)" --> API["Target HTTPS API"] -->|"Scrubbed Response"| A
     FW -- "Allowed" --> LOG
+    T3 --> API
 ```
 
 ---
@@ -183,14 +179,15 @@ npm run build:all
 │   │   ├── crypto.ts               # DEK/KEK wrapping, Argon2id/scrypt KDF, AES-256-GCM, ECDSA P-256
 │   │   ├── keychainTypes.ts        # Browser-safe KeychainProvider & Vite bridge adapter
 │   │   ├── nodeKeychain.ts         # Cross-platform Keychain (macOS Keychain, Windows PasswordVault, Linux Secret Service)
-│   │   ├── storage.ts              # Unified storage (Chrome storage / Local file bridge / localStorage)
+│   │   ├── storage.ts              # Unified storage (Local file bridge / localStorage / memory)
 │   │   ├── fileStore.ts            # Atomic Node file store (0700/0600, .lock, fsync, revision optimistic lock)
 │   │   ├── bridgeMiddleware.ts     # Hardened 127.0.0.1 Vite Bridge (Token, Origin, CSRF checks)
 │   │   ├── policyEngine.ts         # Read-Only, Hard-Block DELETE, Egress Allowlist, path normalization, PersistentRateLimitStore
 │   │   ├── ssrfGuard.ts            # IPv4/IPv6 private/loopback/CGNAT/Metadata guards, redirect & size limits
 │   │   ├── nodeNetworkTransport.ts # Node Fail-Closed DNS resolver & IP-pinned TLS/HTTP transport
-│   │   ├── auditLedger.ts          # Hash-chained & ECDSA-signed audit ledger with optimistic-lock retry
+│   │   ├── auditLedger.ts          # Separated AuditJournal (vault.json.audit.json), SHA-256 + ECDSA & two-phase logging
 │   │   ├── responseScrubber.ts     # Defense-in-depth response scrubber (raw, JSON-escaped, URL, Base64)
+│   │   ├── executionProvider.ts    # ExecutionProvider lifecycle & fail-closed T3 readiness checks
 │   │   ├── t3nAdapter.ts           # Lazy-loaded @terminal3/t3n-sdk client, quote verification & remote TEE proxy
 │   │   ├── vaultLifecycle.ts       # Envelope KDF/DEK lifecycle, lock/unlock, idle auto-lock, password & rotation
 │   │   ├── httpProxyExecutor.ts    # Policy-gated HTTP proxy executor (local & remote TEE delegation)
@@ -198,10 +195,10 @@ npm run build:all
 │   │   ├── remoteProxyBackend.ts   # VaultBackend client for Self-Hosted Isolated Proxy Daemon
 │   │   └── vaultBackend.ts         # VaultBackendRegistry (local-vault / remote-isolated-proxy / t3-remote-unattested / t3-hardware-tee)
 │   ├── hooks/
-│   │   └── useVaultController.ts   # Shared React state & polling controller hook
+│   │   └── useVaultController.ts   # Thin vaultd React state & polling controller hook
 │   ├── mcp/
 │   │   ├── handler.ts              # MCP JSON-RPC 2.0 tool router
-│   │   └── server.ts               # Stdio MCP Server entrypoint (local or remote proxy)
-│   └── components/                 # TopBar, VaultPanel, AuditLogPanel, VaultLockGate, VaultSecurityModal, etc.
+│   │   └── server.ts               # Stdio MCP Server entrypoint (auto-discovers vaultd or uses direct/remote)
+│   └── components/                 # TopBar, DaemonConnectGate, VaultPanel, AuditLogPanel, VaultLockGate, etc.
 └── tests/                          # Vitest test suite (policy, SSRF, envelope, bridge, regression, remote proxy)
 ```

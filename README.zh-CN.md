@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文 | [安全模型 (Security Model)](./SECURITY_MODEL.md)
 
-**基于占位符与策略防火墙的 AI Agent 凭证保险箱。** 默认以 **Local Vault（本地软件加密保管）+ 本地 MCP Server** 开箱即用（支持 Cursor、Claude Desktop、Antigravity、OpenClaw），支持 **Self-Hosted Isolated Proxy（Docker / 局域网 / 云端隔离代理守护进程）** 与 **Terminal 3** 接入（仅在真实硬件 TEE 且远程证明验证通过时标注为 **TEE**），同时提供 **Web 控制面板** 与可选 **Chrome MV3 扩展**。
+**基于占位符与策略防火墙的 AI Agent 凭证保险箱。** 默认通过 **权威 `vaultd` 守护进程 + 瘦身 Web 控制台 + 本地 MCP Server** 开箱即用（支持 Cursor、Claude Desktop、Antigravity、OpenClaw），支持 **Self-Hosted Remote `vaultd`（Docker / 局域网 / 云端 TLS 隔离代理）** 与 **Terminal 3** 接入（仅在真实硬件 TEE 且远程证明验证通过时标注为 **TEE**）。
 
 ---
 
@@ -17,10 +17,10 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
    - AI Agent 与 MCP 工具 `vault_list_capabilities` **仅可见** `{{vault.*}}` 占位符、末 4 位掩码（`last4`）与权限摘要，无法读回真实密钥。
    - `scrubResponseForAgent()`（`responseScrubber.ts`）会在上游 HTTP 响应返回给 Agent 前清洗掉原始、JSON 转义、URL 编码、Base64/Base64url 变体及常见 Token 模式*（属纵深防御层，而非核心安全边界）*。
 3. **可插拔的 `VaultBackend` 三层后端抽象**：
-   - **`local-vault`（默认，零外部依赖）**：本地软件加密库（AES-256-GCM + ECDSA P-256），存储在 `~/.agent-key-vault/vault.json`、`localStorage` 或 `chrome.storage.local`。**不属于硬件 TEE。**
-   - **`remote-isolated-proxy`（自托管隔离代理守护进程）**：运行在独立 Docker 容器、局域网主机或云服务器（如阿里云 ECS）上的 HTTP 代理服务（`dist-daemon/server.mjs`），提供 Admin / Agent 双角色 Token 鉴权，将密钥与 DEK 与本地 Agent 进程彻底隔离。
+   - **`local-vault`（默认，零外部依赖）**：本地软件加密库（AES-256-GCM + ECDSA P-256），由 `vaultd` / CLI / MCP 存储在 `~/.agent-key-vault/vault.json`。**不属于硬件 TEE。**
+   - **`remote-isolated-proxy`（自托管隔离代理守护进程）**：运行在回环地址或独立 Docker 容器、局域网主机、云服务器（如阿里云 ECS）上的 HTTP/HTTPS 代理服务（`dist-daemon/server.mjs`），提供 Admin / Agent 双角色 Token 鉴权，托管瘦身 Web 控制台并将密钥与 DEK 与本地 Agent 进程彻底隔离。
    - **`t3-remote-unattested` / `t3-hardware-tee`（Terminal 3 接入）**：按需懒加载 `@terminal3/t3n-sdk` 连接 Terminal 3 节点（`testnet` / `sandbox` / `production`）。**仅当**存在受信 `TrustAnchor` 且硬件 Quote 远程证明验证通过（`verifyDkgAttestation` / 已验证的 `T3nClient.handshake()`）时才标注为 **`TEE`**（`t3-hardware-tee`）；否则明确标注为 `T3 Remote (Unattested)`。
-4. **SHA-256 哈希链与 ECDSA 签名审计日志**：每次 Vault 变更、放行调用和策略拦截均写入链式日志（`prevHash → entryHash`）并附带 **ECDSA P-256** 签名，可检测文件损坏、截断和未重新签名的事后篡改（若配合外部备份的头部哈希或远程已验证 TEE 签名者，可进一步检测整链重签伪造）。
+4. **SHA-256 哈希链与 ECDSA 签名审计日志（`vault.json.audit.json`）**：每次 Vault 变更、放行调用和策略拦截均写入独立的追加式链式账本（`prevHash → entryHash`，支持 `REQUEST_INTENT` + `COMPLETED`/`FAILED`/`DENIED` 两阶段审计）并附带 **ECDSA P-256** 签名，可检测文件损坏、截断和未重新签名的事后篡改（若配合外部备份的头部哈希或远程已验证 TEE 签名者，可进一步检测整链重签伪造）。
 
 ---
 
@@ -31,7 +31,7 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
 ### 防御范围（In Scope）
 - **Prompt Injection 诱导 Agent 泄露凭据**：AI 上下文与 MCP 能力列表仅含 `{{vault.*}}` 占位符和末 4 位掩码；上游响应返回 Agent 前会经过密钥回显清洗。
 - **Agent 直接读取原始凭据**：没有任何 UI、API 或 MCP 工具向 Agent 暴露原始密钥或密文。
-- **Agent 向未授权域名或内网发送认证请求（SSRF / DNS Rebinding / 重定向绕过）**：`evaluatePolicy()` 与 `ssrfGuard.ts` 默认拒绝 Loopback、RFC1918 私网、Link-local、IPv6 ULA、CGNAT 并无条件封锁云 Metadata；默认关闭自动重定向，重校验每跳协议/Host/Path，禁止 HTTPS→HTTP 降级，跨 Origin 重定向删除认证 Header，并限制请求超时与请求/响应体大小。**完整 Fail-Closed DNS 解析与固定连接 IP（DNS Pinning）仅适用于 Node.js / MCP / Daemon（`vaultd`）执行链路**（`nodeNetworkTransport.ts`）；浏览器/扩展直连无法固定底层 DNS Socket，建议通过受信 `vaultd` 或远端代理执行最终网络请求。
+- **Agent 向未授权域名或内网发送认证请求（SSRF / DNS Rebinding / 重定向绕过）**：`evaluatePolicy()` 与 `ssrfGuard.ts` 默认拒绝 Loopback、RFC1918 私网、Link-local、IPv6 ULA、CGNAT 并无条件封锁云 Metadata；默认关闭自动重定向，重校验每跳协议/Host/Path，禁止 HTTPS→HTTP 降级，跨 Origin 重定向删除认证 Header，并限制请求超时与请求/响应体大小。**完整 Fail-Closed DNS 解析与固定连接 IP（DNS Pinning）仅适用于 Node.js / MCP / Daemon（`vaultd`）执行链路**（`nodeNetworkTransport.ts`）；瘦身 Web 控制面板所有请求均经由 `vaultd` 代理执行，浏览器本身不直接发起上游请求。
 - **Agent 执行删除或高风险写操作**：启用 `readOnly`（仅 `GET`/`HEAD`）或 `blockDelete` 后，`DELETE`、未授权写方法及高危路径（`/delete`、`/settings`、`/keys`、`/hooks`、`/transfer`）均在解封前被拦截。
 - **Vault 文件被离线复制**：`vault.json` 仅保存 Secret 密文、AES-GCM Nonce、KDF Salt、KDF 参数、`wrappedDek` 与策略/审计元数据；仅复制 `vault.json` 无法在没有 macOS Keychain 或主密码的情况下解密任何凭证。
 
@@ -48,23 +48,19 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
 
 ```mermaid
 flowchart LR
-    U["用户<br/>(Web 控制面板 / Chrome 插件)"] -->|"添加 Key + 配置域名白名单与只读权限"| UI["Vault 控制面板<br/>(凭证策略 + 审计日志)"]
-    UI <-->|"共享 ~/.agent-key-vault/vault.json<br/>(通过本地 Bridge)"| VB["VaultBackend 抽象层"]
+    U["用户<br/>(瘦身 Web 控制面板)"] -->|"Admin Bearer: 添加 Key 与策略"| VD["权威 vaultd 守护进程<br/>(Node.js, 127.0.0.1:8787 / TLS)"]
+    CLI["Vault CLI<br/>(status / lock / passwd / rotate-dek)"] -->|"通过 .vaultd.json 路由"| VD
 
     A["外部 AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(仅持有 {{vault.*}} 占位符)"| MCP["本地 MCP Server<br/>(dist-mcp/server.mjs)"]
-    MCP --> VB
+    MCP -->|"Agent Bearer via .vaultd.json"| VD
 
-    VB -->|"默认: local-vault (本地软件加密)"| LV["Local Vault<br/>(AES-256-GCM + ECDSA P-256)"]
-    VB -->|"隔离守护进程 (Docker/局域网/云)"| RP["Self-Hosted Isolated Proxy<br/>(remote-isolated-proxy)"]
-    VB -->|"可选远端 TEE"| T3["Terminal 3 后端<br/>(证明通过为 t3-hardware-tee /<br/>未验证则为 t3-remote-unattested)"]
+    VD -->|"EnclaveVault + Keychain/Argon2id"| FW{"策略防火墙<br/>(只读不删 / 禁 DELETE / Egress 域名白名单)"}
+    VD -->|"可选远端 TEE"| T3["Terminal 3 后端<br/>(Fail-Closed ExecutionProvider)"]
 
-    LV --> FW{"策略防火墙<br/>(只读不删 / 禁 DELETE / Egress 域名白名单)"}
-    RP --> FW
-    T3 --> FW
-
-    FW -- "拒绝" --> LOG["哈希链审计日志 (403 DENIED)"]
-    FW -- "放行" --> API["目标 HTTPS API"] -->|"脱敏响应"| A
+    FW -- "拒绝" --> LOG["独立 AuditJournal<br/>(vault.json.audit.json)"]
+    FW -- "放行 (DNS Pinning)" --> API["目标 HTTPS API"] -->|"脱敏响应"| A
     FW -- "放行" --> LOG
+    T3 --> API
 ```
 
 ---
@@ -183,14 +179,15 @@ npm run build:all
 │   │   ├── crypto.ts               # DEK/KEK 包装、Argon2id/scrypt KDF、AES-256-GCM、ECDSA P-256
 │   │   ├── keychainTypes.ts        # 浏览器安全 KeychainProvider 接口与 Vite 桥接适配
 │   │   ├── nodeKeychain.ts         # 跨平台 Keychain（macOS Keychain / Windows PasswordVault / Linux Secret Service）
-│   │   ├── storage.ts              # 统一存储适配（Chrome storage / 本地文件桥 / localStorage）
+│   │   ├── storage.ts              # 统一存储适配（本地文件桥 / localStorage / 内存）
 │   │   ├── fileStore.ts            # 原子化 Node 本地文件存储 (0700/0600, .lock, fsync, revision 乐观锁)
 │   │   ├── bridgeMiddleware.ts     # 加固版 127.0.0.1 Vite Bridge（Token、Origin、CSRF 校验）
 │   │   ├── policyEngine.ts         # 只读不删、禁 DELETE、Egress 域名白名单、路径规范化、PersistentRateLimitStore
 │   │   ├── ssrfGuard.ts            # IPv4/IPv6 私网/Loopback/CGNAT/Metadata 防护、重定向与大小限制
 │   │   ├── nodeNetworkTransport.ts # Node Fail-Closed DNS 解析与固定 IP TLS/HTTP 传输
-│   │   ├── auditLedger.ts          # 哈希链 + ECDSA 签名审计账本与乐观锁冲突重试
+│   │   ├── auditLedger.ts          # 独立 AuditJournal (vault.json.audit.json)、SHA-256 + ECDSA 与两阶段审计
 │   │   ├── responseScrubber.ts     # 纵深防御响应脱敏器（原文、JSON 转义、URL、Base64）
+│   │   ├── executionProvider.ts    # ExecutionProvider 生命周期与 T3 Fail-Closed 就绪校验
 │   │   ├── t3nAdapter.ts           # 按需懒加载 @terminal3/t3n-sdk 客户端、Quote 验签与远端 TEE 代理
 │   │   ├── vaultLifecycle.ts       # 信封 KDF/DEK 生命周期、锁/解锁、空闲自锁、改密与 DEK 轮换
 │   │   ├── httpProxyExecutor.ts    # 策略门禁 HTTP 代理执行器（本地与远端 TEE 分流）
@@ -198,10 +195,10 @@ npm run build:all
 │   │   ├── remoteProxyBackend.ts   # 自托管隔离代理守护进程 VaultBackend 客户端
 │   │   └── vaultBackend.ts         # VaultBackendRegistry（local-vault / remote-isolated-proxy / t3-remote-unattested / t3-hardware-tee）
 │   ├── hooks/
-│   │   └── useVaultController.ts   # 前端状态管理与轮询收敛 Hook
+│   │   └── useVaultController.ts   # 瘦身 vaultd 前端状态与轮询收敛 Hook
 │   ├── mcp/
 │   │   ├── handler.ts              # MCP JSON-RPC 2.0 工具路由
-│   │   └── server.ts               # Stdio MCP Server 入口（支持本地与远端隔离代理）
-│   └── components/                 # TopBar、VaultPanel、AuditLogPanel、VaultLockGate、VaultSecurityModal 等
+│   │   └── server.ts               # Stdio MCP Server 入口（自动发现 vaultd 或直连/远端代理）
+│   └── components/                 # TopBar、DaemonConnectGate、VaultPanel、AuditLogPanel、VaultLockGate 等
 └── tests/                          # Vitest 测试套件（策略、SSRF、信封、Bridge、回归、远端代理）
 ```
