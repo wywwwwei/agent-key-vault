@@ -80,6 +80,16 @@ export const App: React.FC<AppProps> = ({ compact = false, activeHost }) => {
           </div>
         )}
 
+        {isUnlocked && backendStatus.kind === "local-vault" && (
+          <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-2.5 text-xs sm:text-sm text-amber-200 flex items-center justify-between gap-3">
+            <span>
+              <strong>Browser Direct Mode (Reduced SSRF/DNS Isolation):</strong> Browser{" "}
+              <code className="text-amber-100">fetch()</code> cannot pin OS DNS sockets. For full DNS Pinning, execute requests via{" "}
+              <strong>Local MCP</strong>, <strong>Isolated Proxy (vaultd)</strong>, or <strong>Terminal 3</strong>.
+            </span>
+          </div>
+        )}
+
         {!isUnlocked ? (
           <VaultLockGate
             status={lockStatus}

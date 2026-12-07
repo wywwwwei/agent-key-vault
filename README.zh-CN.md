@@ -31,7 +31,7 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
 ### 防御范围（In Scope）
 - **Prompt Injection 诱导 Agent 泄露凭据**：AI 上下文与 MCP 能力列表仅含 `{{vault.*}}` 占位符和末 4 位掩码；上游响应返回 Agent 前会经过密钥回显清洗。
 - **Agent 直接读取原始凭据**：没有任何 UI、API 或 MCP 工具向 Agent 暴露原始密钥或密文。
-- **Agent 向未授权域名或内网发送认证请求（SSRF / DNS Rebinding / 重定向绕过）**：`evaluatePolicy()` 与 `ssrfGuard.ts` 默认拒绝 Loopback、RFC1918 私网、Link-local、IPv6 ULA、CGNAT 并无条件封锁云 Metadata；Node/MCP 运行时执行 Fail-Closed DNS 解析并固定连接 IP 防止 DNS Rebinding；默认关闭自动重定向，重校验每跳协议/Host/Path/IP，禁止 HTTPS→HTTP 降级，跨 Origin 重定向删除认证 Header，并限制请求超时与请求/响应体大小。
+- **Agent 向未授权域名或内网发送认证请求（SSRF / DNS Rebinding / 重定向绕过）**：`evaluatePolicy()` 与 `ssrfGuard.ts` 默认拒绝 Loopback、RFC1918 私网、Link-local、IPv6 ULA、CGNAT 并无条件封锁云 Metadata；默认关闭自动重定向，重校验每跳协议/Host/Path，禁止 HTTPS→HTTP 降级，跨 Origin 重定向删除认证 Header，并限制请求超时与请求/响应体大小。**完整 Fail-Closed DNS 解析与固定连接 IP（DNS Pinning）仅适用于 Node.js / MCP / Daemon（`vaultd`）执行链路**（`nodeNetworkTransport.ts`）；浏览器/扩展直连无法固定底层 DNS Socket，建议通过受信 `vaultd` 或远端代理执行最终网络请求。
 - **Agent 执行删除或高风险写操作**：启用 `readOnly`（仅 `GET`/`HEAD`）或 `blockDelete` 后，`DELETE`、未授权写方法及高危路径（`/delete`、`/settings`、`/keys`、`/hooks`、`/transfer`）均在解封前被拦截。
 - **Vault 文件被离线复制**：`vault.json` 仅保存 Secret 密文、AES-GCM Nonce、KDF Salt、KDF 参数、`wrappedDek` 与策略/审计元数据；仅复制 `vault.json` 无法在没有 macOS Keychain 或主密码的情况下解密任何凭证。
 

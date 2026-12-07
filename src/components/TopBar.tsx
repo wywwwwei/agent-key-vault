@@ -102,7 +102,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 type="button"
                 onClick={onLockVault}
                 className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg border bg-slate-900 border-slate-700 text-amber-300 hover:border-amber-500/40 transition-colors"
-                title="Lock Vault and zero in-memory DEK"
+                title="Lock Vault and clear in-memory DEK references"
               >
                 <Lock className="w-3.5 h-3.5" />
                 <span>Lock</span>
