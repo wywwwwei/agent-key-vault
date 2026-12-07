@@ -7,11 +7,10 @@
   "scripts": {
     "dev": "vite",
     "build": "node ./node_modules/typescript/lib/tsc.js --noEmit && vite build",
-    "build:ext": "node ./node_modules/typescript/lib/tsc.js --noEmit && vite build --config vite.extension.config.ts",
     "build:mcp": "node ./node_modules/typescript/lib/tsc.js --noEmit && ./node_modules/.bin/esbuild src/mcp/server.ts --bundle --platform=node --format=esm --outfile=dist-mcp/server.mjs --external:@terminal3/t3n-sdk",
     "build:cli": "node ./node_modules/typescript/lib/tsc.js --noEmit && ./node_modules/.bin/esbuild src/cli/vaultCli.ts --bundle --platform=node --format=esm --outfile=dist-cli/vault.mjs --external:@terminal3/t3n-sdk",
     "build:daemon": "node ./node_modules/typescript/lib/tsc.js --noEmit && ./node_modules/.bin/esbuild src/daemon/server.ts --bundle --platform=node --format=esm --outfile=dist-daemon/server.mjs --external:@terminal3/t3n-sdk",
-    "build:all": "npm run build && npm run build:ext && npm run build:mcp && npm run build:cli && npm run build:daemon",
+    "build:all": "npm run build && npm run build:mcp && npm run build:cli && npm run build:daemon",
     "mcp": "npm run build:mcp && node dist-mcp/server.mjs",
     "daemon": "npm run build:daemon && node dist-daemon/server.mjs",
     "vault": "npm run build:cli && node dist-cli/vault.mjs",
@@ -34,7 +33,6 @@
     "react-dom": "^19.2.4"
   },
   "devDependencies": {
-    "@types/chrome": "^0.1.38",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^4.7.0",

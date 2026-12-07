@@ -66,18 +66,10 @@ async function throwBridgeError(res: Response): Promise<never> {
   }
 }
 
-function hasChromeStorage(): boolean {
-  return (
-    typeof chrome !== "undefined" &&
-    Boolean(chrome.storage?.local?.get) &&
-    Boolean(chrome.storage?.local?.set)
-  );
-}
-
 let bridgeProbePromise: Promise<boolean> | null = null;
 
 async function isLocalFileBridgeAvailable(): Promise<boolean> {
-  if (hasChromeStorage() || typeof window === "undefined") {
+  if (typeof window === "undefined") {
     return false;
   }
   if (!window.location.origin.startsWith("http")) {
@@ -105,14 +97,6 @@ async function isLocalFileBridgeAvailable(): Promise<boolean> {
 
 export const unifiedStorage: KeyValueStore = {
   async getItem(key: string): Promise<string | null> {
-    if (hasChromeStorage()) {
-      return new Promise((resolve) => {
-        chrome.storage.local.get([key], (result) => {
-          const val = result[key];
-          resolve(typeof val === "string" ? val : null);
-        });
-      });
-    }
     if (await isLocalFileBridgeAvailable()) {
       const res = await fetch(`/__vault_store?key=${encodeURIComponent(key)}`, {
         headers: buildBridgeHeaders(false),
@@ -130,11 +114,6 @@ export const unifiedStorage: KeyValueStore = {
   },
 
   async setItem(key: string, value: string): Promise<void> {
-    if (hasChromeStorage()) {
-      return new Promise((resolve) => {
-        chrome.storage.local.set({ [key]: value }, () => resolve());
-      });
-    }
     if (await isLocalFileBridgeAvailable()) {
       const res = await fetch("/__vault_store", {
         method: "POST",
@@ -154,11 +133,6 @@ export const unifiedStorage: KeyValueStore = {
   },
 
   async removeItem(key: string): Promise<void> {
-    if (hasChromeStorage()) {
-      return new Promise((resolve) => {
-        chrome.storage.local.remove([key], () => resolve());
-      });
-    }
     if (await isLocalFileBridgeAvailable()) {
       const res = await fetch(`/__vault_store?key=${encodeURIComponent(key)}`, {
         method: "DELETE",

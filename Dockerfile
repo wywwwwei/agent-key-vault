@@ -3,8 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY tsconfig.json src ./
-COPY vite*.config.ts index.html extension.html ./
-COPY public ./public
+COPY vite.config.ts index.html ./
 RUN npm run build:daemon
 
 FROM node:22-alpine

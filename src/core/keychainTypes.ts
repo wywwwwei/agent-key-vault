@@ -65,13 +65,12 @@ export class BrowserBridgeKeychainProvider implements KeychainProvider {
     if (
       typeof window === "undefined" ||
       !window.location.origin.startsWith("http") ||
-      (typeof chrome !== "undefined" && Boolean(chrome.storage?.local)) ||
       !getBridgeAuthToken()
     ) {
       return {
         available: false,
         platform: "none",
-        reason: "System keychain unavailable in extension/static browser; Master Password required.",
+        reason: "System keychain unavailable in static browser; Master Password required.",
       };
     }
 
