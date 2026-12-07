@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AddSecretInput,
   RedactedSecretView,
@@ -78,6 +78,7 @@ const EMPTY_LOCK_STATUS: VaultLockStatus = {
 
 export function useVaultController() {
   const [backend, setBackend] = useState<RemoteIsolatedProxyBackend | null>(null);
+  const backendRef = useRef<RemoteIsolatedProxyBackend | null>(null);
   const [secrets, setSecrets] = useState<RedactedSecretView[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [backendStatus, setBackendStatus] = useState<VaultBackendStatus>(DISCONNECTED_BACKEND_STATUS);
@@ -85,7 +86,7 @@ export function useVaultController() {
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
 
-  const refreshState = useCallback(async (targetBackend: RemoteIsolatedProxyBackend | null = backend) => {
+  const refreshState = useCallback(async (targetBackend: RemoteIsolatedProxyBackend | null = backendRef.current) => {
     if (!targetBackend) {
       setBackendStatus(DISCONNECTED_BACKEND_STATUS);
       setLockStatus(EMPTY_LOCK_STATUS);
@@ -108,7 +109,7 @@ export function useVaultController() {
     } catch (err) {
       setVaultError(err instanceof Error ? err.message : String(err));
     }
-  }, [backend]);
+  }, []);
 
   const connectDaemon = useCallback(
     async (params: { baseUrl: string; token: string; label?: string; persistSession?: boolean }) => {
@@ -142,6 +143,7 @@ export function useVaultController() {
         );
       }
 
+      backendRef.current = instance;
       setBackend(instance);
       setBackendStatus(instance.getStatus());
       await refreshState(instance);
@@ -153,6 +155,7 @@ export function useVaultController() {
     if (typeof sessionStorage !== "undefined") {
       sessionStorage.removeItem(SESSION_CONN_KEY);
     }
+    backendRef.current = null;
     setBackend(null);
     setBackendStatus(DISCONNECTED_BACKEND_STATUS);
     setLockStatus(EMPTY_LOCK_STATUS);
