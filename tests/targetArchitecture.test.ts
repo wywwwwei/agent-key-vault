@@ -328,6 +328,16 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
       // Path traversal must not bypass /v1 auth or read parent files
       const travRes = await fetch(`http://127.0.0.1:${p1}/../package.json`);
       expect(travRes.status).toBe(401);
+
+      // Daemon backend status & local switch endpoints
+      const adminBackend = new RemoteIsolatedProxyBackend({
+        baseUrl: `http://127.0.0.1:${p1}`,
+        token: "adm_loopback_secret",
+      });
+      const bStatus = await adminBackend.getDaemonBackendStatus();
+      expect(bStatus.status.kind).toBe("local-vault");
+      const switched = await adminBackend.switchDaemonToLocal();
+      expect(switched.status.kind).toBe("local-vault");
     } finally {
       s1.close();
       s2.close();

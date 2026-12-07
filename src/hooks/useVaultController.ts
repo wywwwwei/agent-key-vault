@@ -13,6 +13,7 @@ import type {
   CredentialPolicy,
   HttpMethod,
   LedgerVerificationResult,
+  T3nEnvironment,
   VaultLockStatus,
 } from "../core/types";
 import type { VaultBackendStatus } from "../core/vaultBackend";
@@ -96,15 +97,24 @@ export function useVaultController() {
     }
 
     try {
-      const [nextLock, nextSecrets, nextLogs] = await Promise.all([
+      const [nextLock, nextSecrets, nextLogs, daemonBackend] = await Promise.all([
         targetBackend.getLockStatus(),
         targetBackend.listSecrets(),
         targetBackend.getAuditEntries(),
+        targetBackend.getDaemonBackendStatus().catch(() => null),
       ]);
       setLockStatus(nextLock);
       setSecrets(nextSecrets);
       setAuditEntries(nextLogs);
-      setBackendStatus(targetBackend.getStatus());
+      const connStatus = targetBackend.getStatus();
+      if (daemonBackend?.status) {
+        setBackendStatus({
+          ...daemonBackend.status,
+          remoteState: connStatus.remoteState,
+        });
+      } else {
+        setBackendStatus(connStatus);
+      }
       setVaultError(null);
     } catch (err) {
       setVaultError(err instanceof Error ? err.message : String(err));
@@ -322,8 +332,58 @@ export function useVaultController() {
     [requireBackend, refreshState]
   );
 
+  const hasLoopbackToken = useMemo(() => Boolean(readLoopbackMetaToken()), []);
+
+  const reconnectLocalDaemon = useCallback(async () => {
+    const metaToken = readLoopbackMetaToken();
+    if (!metaToken || typeof window === "undefined") {
+      throw new Error("Local loopback auto-token is not present on this page.");
+    }
+    await connectDaemon({
+      baseUrl: window.location.origin,
+      token: metaToken,
+      label: "Local vaultd",
+      persistSession: false,
+    });
+  }, [connectDaemon]);
+
+  const switchDaemonToLocal = useCallback(async () => {
+    await requireBackend().switchDaemonToLocal();
+    await refreshState();
+  }, [requireBackend, refreshState]);
+
+  const probeDaemonT3n = useCallback(
+    async (env: T3nEnvironment, customUrl?: string) => {
+      await requireBackend().probeDaemonT3n(env, customUrl);
+      await refreshState();
+    },
+    [requireBackend, refreshState]
+  );
+
+  const connectDaemonT3nEth = useCallback(
+    async (params: {
+      env: T3nEnvironment;
+      ethPrivateKey: string;
+      customUrl?: string;
+      orgDid?: string;
+    }) => {
+      await requireBackend().connectDaemonT3nEth(params);
+      await refreshState();
+    },
+    [requireBackend, refreshState]
+  );
+
+  const connectDaemonT3nApiKey = useCallback(
+    async (params: { env: T3nEnvironment; apiKey: string; customUrl?: string }) => {
+      await requireBackend().connectDaemonT3nApiKey(params);
+      await refreshState();
+    },
+    [requireBackend, refreshState]
+  );
+
   return {
     daemonConnected: Boolean(backend),
+    hasLoopbackToken,
     bootstrapping,
     secrets,
     auditEntries,
@@ -332,7 +392,12 @@ export function useVaultController() {
     vaultError,
     deniedCount,
     connectDaemon,
+    reconnectLocalDaemon,
     disconnectDaemon,
+    switchDaemonToLocal,
+    probeDaemonT3n,
+    connectDaemonT3nEth,
+    connectDaemonT3nApiKey,
     refreshState: () => refreshState(),
     initializeVault,
     unlockVault,

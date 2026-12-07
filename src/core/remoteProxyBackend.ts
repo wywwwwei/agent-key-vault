@@ -10,6 +10,7 @@ import {
   CredentialPolicy,
   LedgerVerificationResult,
   RemoteProxyConnectionState,
+  T3nConnectionState,
   T3nEnvironment,
   VaultCorruptedError,
   VaultError,
@@ -315,6 +316,56 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     return this.requestJson("/v1/audit/simulate-tamper", {
       method: "POST",
       body: "{}",
+    });
+  }
+
+  getDaemonBackendStatus(): Promise<{
+    status: VaultBackendStatus;
+    lastT3nProbeState: T3nConnectionState | null;
+  }> {
+    return this.requestJson("/v1/backend/status");
+  }
+
+  switchDaemonToLocal(): Promise<{
+    status: VaultBackendStatus;
+    lastT3nProbeState: T3nConnectionState | null;
+  }> {
+    return this.requestJson("/v1/backend/local", {
+      method: "POST",
+      body: "{}",
+    });
+  }
+
+  probeDaemonT3n(
+    env: T3nEnvironment,
+    customUrl?: string
+  ): Promise<{ t3nState: T3nConnectionState; status: VaultBackendStatus }> {
+    return this.requestJson("/v1/backend/t3/probe", {
+      method: "POST",
+      body: JSON.stringify({ env, customUrl }),
+    });
+  }
+
+  connectDaemonT3nEth(params: {
+    env: T3nEnvironment;
+    ethPrivateKey: string;
+    customUrl?: string;
+    orgDid?: string;
+  }): Promise<{ t3nState: T3nConnectionState; status: VaultBackendStatus }> {
+    return this.requestJson("/v1/backend/t3/connect-eth", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  }
+
+  connectDaemonT3nApiKey(params: {
+    env: T3nEnvironment;
+    apiKey: string;
+    customUrl?: string;
+  }): Promise<{ t3nState: T3nConnectionState; status: VaultBackendStatus }> {
+    return this.requestJson("/v1/backend/t3/connect-apikey", {
+      method: "POST",
+      body: JSON.stringify(params),
     });
   }
 }

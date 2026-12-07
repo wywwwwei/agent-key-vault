@@ -298,10 +298,13 @@ export class VaultBackendRegistry {
   private lastT3nProbeState: T3nConnectionState | null = null;
 
   constructor(
-    store: KeyValueStore = unifiedStorage,
+    storeOrVault: KeyValueStore | EnclaveVault = unifiedStorage,
     options: EnclaveVaultOptions = {}
   ) {
-    this.sharedVault = new EnclaveVault(store, options);
+    this.sharedVault =
+      storeOrVault instanceof EnclaveVault
+        ? storeOrVault
+        : new EnclaveVault(storeOrVault, options);
     this.activeBackend = new LocalVaultBackend(this.sharedVault);
   }
 

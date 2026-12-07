@@ -23,6 +23,7 @@ export const App: React.FC = () => {
 
   const {
     daemonConnected,
+    hasLoopbackToken,
     bootstrapping,
     secrets,
     auditEntries,
@@ -31,7 +32,12 @@ export const App: React.FC = () => {
     vaultError,
     deniedCount,
     connectDaemon,
+    reconnectLocalDaemon,
     disconnectDaemon,
+    switchDaemonToLocal,
+    probeDaemonT3n,
+    connectDaemonT3nEth,
+    connectDaemonT3nApiKey,
     refreshState,
     initializeVault,
     unlockVault,
@@ -90,7 +96,11 @@ export const App: React.FC = () => {
             <span>Connecting to vaultd Control Plane...</span>
           </div>
         ) : !daemonConnected ? (
-          <DaemonConnectGate onConnect={connectDaemon} />
+          <DaemonConnectGate
+            hasLoopbackToken={hasLoopbackToken}
+            onReconnectLocal={reconnectLocalDaemon}
+            onConnect={connectDaemon}
+          />
         ) : !isUnlocked ? (
           <VaultLockGate
             status={lockStatus}
@@ -146,8 +156,14 @@ export const App: React.FC = () => {
         onClose={() => setBackendModalOpen(false)}
         status={backendStatus}
         connected={daemonConnected}
+        hasLoopbackToken={hasLoopbackToken}
+        onReconnectLocal={reconnectLocalDaemon}
+        onSwitchDaemonToLocal={switchDaemonToLocal}
         onConnectDaemon={connectDaemon}
         onDisconnectDaemon={disconnectDaemon}
+        onProbeT3n={probeDaemonT3n}
+        onConnectEth={connectDaemonT3nEth}
+        onConnectApiKey={connectDaemonT3nApiKey}
       />
     </div>
   );

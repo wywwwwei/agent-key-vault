@@ -1,11 +1,17 @@
 import React, { useState } from "react";
-import { KeyRound, Loader2, Server, ShieldCheck } from "lucide-react";
+import { HardDrive, KeyRound, Loader2, Server, ShieldCheck } from "lucide-react";
 
 interface DaemonConnectGateProps {
+  hasLoopbackToken?: boolean;
+  onReconnectLocal?: () => Promise<void>;
   onConnect: (params: { baseUrl: string; token: string; label?: string }) => Promise<void>;
 }
 
-export const DaemonConnectGate: React.FC<DaemonConnectGateProps> = ({ onConnect }) => {
+export const DaemonConnectGate: React.FC<DaemonConnectGateProps> = ({
+  hasLoopbackToken = false,
+  onReconnectLocal,
+  onConnect,
+}) => {
   const [baseUrl, setBaseUrl] = useState(
     typeof window !== "undefined" && window.location.port === "8787"
       ? window.location.origin
@@ -15,6 +21,19 @@ export const DaemonConnectGate: React.FC<DaemonConnectGateProps> = ({ onConnect 
   const [label, setLabel] = useState("Local vaultd");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleReconnectLocal = async () => {
+    if (!onReconnectLocal) return;
+    setLoading(true);
+    setError(null);
+    try {
+      await onReconnectLocal();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reconnect to local vaultd.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,10 +71,22 @@ export const DaemonConnectGate: React.FC<DaemonConnectGateProps> = ({ onConnect 
         </div>
       </div>
 
+      {hasLoopbackToken && onReconnectLocal && (
+        <button
+          type="button"
+          onClick={handleReconnectLocal}
+          disabled={loading}
+          className="w-full mb-5 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-sm font-medium text-white transition-colors"
+        >
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <HardDrive className="w-4 h-4" />}
+          <span>Reconnect Local vaultd (127.0.0.1)</span>
+        </button>
+      )}
+
       <div className="mb-5 rounded-xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5 text-xs text-slate-300 space-y-1">
         <div className="flex items-center gap-1.5 text-emerald-300 font-medium">
           <ShieldCheck className="w-3.5 h-3.5" />
-          <span>Recommended: run locally with one command</span>
+          <span>{hasLoopbackToken ? "Or connect to a remote / custom vaultd" : "Recommended: run locally with one command"}</span>
         </div>
         <p className="text-slate-400">
           Run <code className="text-slate-200">npm run daemon</code> and open{" "}

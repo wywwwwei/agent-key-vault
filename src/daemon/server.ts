@@ -11,10 +11,12 @@ import { createNodeKeychainProvider } from "../core/nodeKeychain";
 import { createNodeDnsResolver, createNodePinnedFetch } from "../core/nodeNetworkTransport";
 import { PersistentRateLimitStore } from "../core/policyEngine";
 import { isLoopbackHostname } from "../core/remoteProxyBackend";
-import { ActorContext, CredentialPolicy, HttpMethod, VaultError } from "../core/types";
+import { ActorContext, CredentialPolicy, HttpMethod, T3nEnvironment, VaultError } from "../core/types";
+import { VaultBackendRegistry } from "../core/vaultBackend";
 
 export interface IsolatedDaemonOptions {
   vault: EnclaveVault;
+  registry?: VaultBackendRegistry;
   adminToken: string;
   agentToken: string;
   agentId?: string;
@@ -183,6 +185,7 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
     webDistDir,
     injectLoopbackAdminToken = false,
   } = options;
+  const registry = options.registry ?? new VaultBackendRegistry(vault);
 
   const authenticate = (req: IncomingMessage): DaemonRole | null => {
     const auth = req.headers.authorization;
@@ -370,7 +373,7 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
           callerMetadata: typeof body.actor === "string" ? body.actor : undefined,
         };
 
-        const result = await vault.executeWithEnclaveProxy({
+        const result = await registry.getBackend().executeProxy({
           credentialId: String(body.credentialId || ""),
           actor: actorContext.actorId,
           actorContext,
@@ -383,9 +386,77 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
           maxRedirects: typeof body.maxRedirects === "number" ? body.maxRedirects : undefined,
           timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
           dryRun: typeof body.dryRun === "boolean" ? body.dryRun : undefined,
-          executionMode: "remote-isolated-proxy",
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "GET" && path === "/v1/backend/status") {
+        sendJson(res, 200, {
+          status: registry.getBackend().getStatus(),
+          lastT3nProbeState: registry.getLastT3nProbeState(),
+        });
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/backend/local") {
+        if (!requireAdmin()) return;
+        registry.switchToLocal();
+        sendJson(res, 200, {
+          status: registry.getBackend().getStatus(),
+          lastT3nProbeState: registry.getLastT3nProbeState(),
+        });
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/backend/t3/probe") {
+        if (!requireAdmin()) return;
+        const body = await readJsonBody(req);
+        const env = (typeof body.env === "string" ? body.env : "testnet") as T3nEnvironment;
+        const customUrl = typeof body.customUrl === "string" ? body.customUrl : undefined;
+        const t3nState = await registry.probeT3n(env, customUrl);
+        sendJson(res, 200, {
+          t3nState,
+          status: registry.getBackend().getStatus(),
+        });
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/backend/t3/connect-eth") {
+        if (!requireAdmin()) return;
+        const body = await readJsonBody(req);
+        const env = (typeof body.env === "string" ? body.env : "testnet") as T3nEnvironment;
+        const ethPrivateKey = String(body.ethPrivateKey || "");
+        const customUrl = typeof body.customUrl === "string" ? body.customUrl : undefined;
+        const orgDid = typeof body.orgDid === "string" ? body.orgDid : undefined;
+        const t3nState = await registry.connectT3nWithPrivateKey({
+          env,
+          ethPrivateKey,
+          customUrl,
+          orgDid,
+        });
+        sendJson(res, 200, {
+          t3nState,
+          status: registry.getBackend().getStatus(),
+        });
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/backend/t3/connect-apikey") {
+        if (!requireAdmin()) return;
+        const body = await readJsonBody(req);
+        const env = (typeof body.env === "string" ? body.env : "testnet") as T3nEnvironment;
+        const apiKey = String(body.apiKey || "");
+        const customUrl = typeof body.customUrl === "string" ? body.customUrl : undefined;
+        const t3nState = await registry.connectT3nWithApiKey({
+          env,
+          apiKey,
+          customUrl,
+        });
+        sendJson(res, 200, {
+          t3nState,
+          status: registry.getBackend().getStatus(),
+        });
         return;
       }
 
