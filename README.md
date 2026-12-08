@@ -82,8 +82,8 @@ Then pick the scenario you need:
 | :--- | :--- | :--- |
 | **1. Authoritative Daemon + Web Control Plane + MCP** *(Most Common)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | Starts `vaultd` (`http://127.0.0.1:8787`) serving the Thin Web Control Plane and authoritative vault runtime, plus builds `dist-mcp/server.mjs` for your IDE MCP config. |
 | **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP/HTTPS proxy daemon (`dist-daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
-| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation from terminal (routes through live `vaultd` when running). |
-| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, Vitest suite, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
+| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation via `vaultd` (fails closed if `vaultd` is stopped unless `--offline` is passed). |
+| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, 5-module architecture boundary check (`check:arch`), Vitest suite, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
 
 ---
 
@@ -120,7 +120,7 @@ This outputs `dist-mcp/server.mjs`. Add it to your MCP client configuration (e.g
   }
 }
 ```
-> **Optional — Password-protected MCP, Remote Proxy & Terminal 3**: If your vault uses Master Password mode instead of OS Keychain, pass `AGENT_VAULT_PASSWORD` in `env` so the MCP server can unlock at startup. To proxy through a Self-Hosted Isolated Daemon, pass `AGENT_VAULT_REMOTE_URL` and `AGENT_VAULT_REMOTE_TOKEN`. To connect to Terminal 3, pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env`.
+> **Optional — Password-protected MCP, Remote Proxy, Offline Mode & Terminal 3**: Normal mode requires a running `vaultd` (auto-discovered via `${vaultPath}.vaultd.json` or `AGENT_VAULT_REMOTE_URL` + `AGENT_VAULT_REMOTE_TOKEN`) and fails closed if unreachable. Only set `AGENT_VAULT_OFFLINE=1` explicitly when `vaultd` is stopped (with `AGENT_VAULT_PASSWORD` if using Master Password mode). To connect to Terminal 3, pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env`.
 
 #### MCP Tools Provided
 - `vault_list_capabilities`: Returns credential IDs, `{{vault.*}}` placeholders, allowed hosts, path prefixes, and policy summaries (no plaintext).
@@ -150,7 +150,7 @@ Click the daemon status button in the top-right header to switch between your lo
 # Run all unit & integration tests (Policy Engine, SSRF/Redirect, Bridge/FileStore, Envelope, Security Regression)
 npm test
 
-# Run security regression checks (typecheck + tests + secret scan + SAST)
+# Run security regression checks (typecheck + architecture boundary check + tests + secret scan + SAST)
 npm run security:check
 
 # Run production dependency vulnerability audit (Fail Closed on Critical)
@@ -169,36 +169,28 @@ npm run build:all
 ├── SECURITY_EXCEPTIONS.md          # Time-bound dependency vulnerability exceptions register
 ├── SECURITY_MODEL.md               # Formal threat model, scope matrix, and cryptographic limits
 ├── contracts/vault-proxy/          # Reference T3N Wasmtime TEE contract (Rust + WIT)
-├── scripts/securityCheck.mjs       # Zero-dependency Secret Scan & SAST static checks
-├── src/
-│   ├── cli/
-│   │   └── vaultCli.ts             # Vault CLI (status, init, lock, unlock, passwd, rotate-dek)
-│   ├── daemon/
-│   │   └── server.ts               # Self-Hosted Isolated Proxy Daemon (Admin & Agent Bearer tokens)
-│   ├── core/
-│   │   ├── crypto.ts               # DEK/KEK wrapping, Argon2id/scrypt KDF, AES-256-GCM, ECDSA P-256
-│   │   ├── keychainTypes.ts        # Browser-safe KeychainProvider & Vite bridge adapter
-│   │   ├── nodeKeychain.ts         # Cross-platform Keychain (macOS Keychain, Windows PasswordVault, Linux Secret Service)
-│   │   ├── storage.ts              # Unified storage (Local file bridge / localStorage / memory)
-│   │   ├── fileStore.ts            # Atomic Node file store (0700/0600, .lock, fsync, revision optimistic lock)
-│   │   ├── bridgeMiddleware.ts     # Hardened 127.0.0.1 Vite Bridge (Token, Origin, CSRF checks)
-│   │   ├── policyEngine.ts         # Read-Only, Hard-Block DELETE, Egress Allowlist, path normalization, PersistentRateLimitStore
-│   │   ├── ssrfGuard.ts            # IPv4/IPv6 private/loopback/CGNAT/Metadata guards, redirect & size limits
-│   │   ├── nodeNetworkTransport.ts # Node Fail-Closed DNS resolver & IP-pinned TLS/HTTP transport
-│   │   ├── auditLedger.ts          # Separated AuditJournal (vault.json.audit.json), SHA-256 + ECDSA & two-phase logging
-│   │   ├── responseScrubber.ts     # Defense-in-depth response scrubber (raw, JSON-escaped, URL, Base64)
-│   │   ├── executionProvider.ts    # ExecutionProvider lifecycle & fail-closed T3 readiness checks
-│   │   ├── t3nAdapter.ts           # Lazy-loaded @terminal3/t3n-sdk client, quote verification & remote TEE proxy
-│   │   ├── vaultLifecycle.ts       # Envelope KDF/DEK lifecycle, lock/unlock, idle auto-lock, password & rotation
-│   │   ├── httpProxyExecutor.ts    # Policy-gated HTTP proxy executor (local & remote TEE delegation)
-│   │   ├── enclaveVault.ts         # Core Envelope-Encrypted Secret Vault facade & Secret CRUD
-│   │   ├── remoteProxyBackend.ts   # VaultBackend client for Self-Hosted Isolated Proxy Daemon
-│   │   └── vaultBackend.ts         # VaultBackendRegistry (local-vault / remote-isolated-proxy / t3-remote-unattested / t3-hardware-tee)
-│   ├── hooks/
-│   │   └── useVaultController.ts   # Thin vaultd React state & polling controller hook
-│   ├── mcp/
-│   │   ├── handler.ts              # MCP JSON-RPC 2.0 tool router
-│   │   └── server.ts               # Stdio MCP Server entrypoint (auto-discovers vaultd or uses direct/remote)
-│   └── components/                 # TopBar, DaemonConnectGate, VaultPanel, AuditLogPanel, VaultLockGate, etc.
-└── tests/                          # Vitest test suite (policy, SSRF, envelope, bridge, regression, remote proxy)
+├── scripts/
+│   ├── checkArchitectureBoundaries.mjs # 5-module dependency boundary check (check:arch)
+│   └── securityCheck.mjs               # Zero-dependency Secret Scan & SAST static checks
+├── packages/
+│   ├── clients/                        # Runtime Module 1: Thin clients (never import vaultd internals at runtime)
+│   │   ├── shared/                     # remoteProxyBackend.ts & shared client API adapter
+│   │   ├── web/                        # Thin Web Control Plane (App.tsx, hooks/, components/*)
+│   │   ├── cli/                        # vaultCli.ts (status, init, lock, unlock, passwd, rotate-dek)
+│   │   └── mcp/                        # Stdio MCP Server (server.ts, handler.ts)
+│   ├── client-vaultd-api/              # Contract Boundary 1: Client <-> vaultd (v1 DTO, errors, scopes, transport)
+│   ├── vaultd/src/                     # Runtime Module 2: Single authoritative control daemon
+│   │   ├── bootstrap/                  # Profile registration & daemon startup wiring
+│   │   ├── api/                        # server.ts (HTTP/HTTPS API Gateway, Bearer auth & static UI hosting)
+│   │   ├── application/                # enclaveVault.ts, vaultLifecycle.ts, httpProxyExecutor.ts, executionProvider.ts
+│   │   ├── domain/                     # types.ts, crypto.ts, policyEngine.ts, ssrfGuard.ts, auditLedger.ts, responseScrubber.ts
+│   │   ├── profiles/                   # profileRouter.ts (per-credential routing), vaultBackend.ts, t3nAdapter.ts
+│   │   └── infrastructure/             # fileStore.ts, nodeKeychain.ts, nodeNetworkTransport.ts, keychainTypes.ts, storage.ts
+│   ├── profile-spi/                    # Contract Boundary 2: vaultd <-> Profile (v1 SPI & Contract Testkit)
+│   └── profiles/                       # Runtime Module 3: Execution location implementations
+│       ├── local/                      # LocalProfileProvider
+│       ├── remote-vaultd/              # RemoteVaultdProfileProvider (with delegation loop/hop checks)
+│       ├── t3/                         # T3ProfileProvider (fail-closed without hardware attestation)
+│       └── _template/                  # Third-party Profile SPI scaffold
+└── tests/                              # Vitest test suite (52 tests across 12 files)
 ```

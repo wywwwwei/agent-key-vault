@@ -82,8 +82,8 @@ npm install
 | :--- | :--- | :--- |
 | **1. 权威守护进程 + Web 控制台 + MCP** *(最常用)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | 启动 `vaultd`（`http://127.0.0.1:8787`）同时提供瘦身 Web 控制台与权威后端运行态，并构建 `dist-mcp/server.mjs` 供 IDE MCP 接入。 |
 | **2. 独立隔离代理服务（本地 Docker / 局域网 / 阿里云）** | `npm run daemon`<br/>*(或用 `Dockerfile` 容器部署)* | 启动独立 HTTP/HTTPS 隔离代理守护进程（`dist-daemon/server.mjs`，端口 `8787`），自带 Admin / Agent 双角色 Token。 |
-| **3. 命令行密钥运维（锁/解锁/改密/轮换 DEK）** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | 通过 CLI 管理保险箱状态、主密码与 DEK 轮换（检测到运行中的 `vaultd` 时自动同步路由过去）。 |
-| **4. 跑测试、安全扫描与全量构建** | `npm run security:check`<br/>`npm run build:all` | 执行 TypeScript 校验、Vitest 测试、Secret/SAST 扫描及 Web/MCP/CLI/Daemon 全量构建。 |
+| **3. 命令行密钥运维（锁/解锁/改密/轮换 DEK）** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | 通过 `vaultd` 管理保险箱状态、主密码与 DEK 轮换（未检测到 `vaultd` 时 Fail Closed，仅在 `vaultd` 停止时可显式加 `--offline`）。 |
+| **4. 跑测试、安全扫描与全量构建** | `npm run security:check`<br/>`npm run build:all` | 执行 TypeScript 校验、五模块依赖边界检查（`check:arch`）、Vitest 测试、Secret/SAST 扫描及 Web/MCP/CLI/Daemon 全量构建。 |
 
 ---
 
@@ -120,7 +120,7 @@ npm run build:mcp
   }
 }
 ```
-> **可选 — 主密码解锁 MCP、远端代理与 Terminal 3**：若使用主密码模式（非系统钥匙串），可在 `env` 中传入 `AGENT_VAULT_PASSWORD` 让 MCP Server 启动时自动解锁；若需连接到自托管隔离代理守护进程，传入 `AGENT_VAULT_REMOTE_URL` 与 `AGENT_VAULT_REMOTE_TOKEN`；若需连接 Terminal 3，在 `env` 中传入 `T3N_ENV=testnet`、`T3N_ETH_KEY=0x...`（以及可选的 `T3N_ORG_DID=did:t3n:...`）。
+> **可选 — 主密码解锁、远端代理、显式离线模式与 Terminal 3**：正常模式要求连接运行中的 `vaultd`（自动通过 `${vaultPath}.vaultd.json` 发现或配置 `AGENT_VAULT_REMOTE_URL` + `AGENT_VAULT_REMOTE_TOKEN`），失联时 Fail Closed 退出。仅在 `vaultd` 停止时可通过 `AGENT_VAULT_OFFLINE=1` 显式启用离线模式（主密码模式需附带 `AGENT_VAULT_PASSWORD`）。若需连接 Terminal 3，在 `env` 中传入 `T3N_ENV=testnet`、`T3N_ETH_KEY=0x...`（以及可选的 `T3N_ORG_DID=did:t3n:...`）。
 
 #### 暴露给 Agent 的 MCP 工具
 - `vault_list_capabilities`：列出凭证 ID、`{{vault.*}}` 占位符、允许的域名、路径前缀与权限摘要（无明文）。
@@ -150,7 +150,7 @@ node dist-cli/vault.mjs rotate-dek        # 轮换 DEK 并用新 Nonce 重加密
 # 运行全部单元测试与安全回归测试（策略引擎、SSRF/重定向、Bridge/文件锁、信封加密等）
 npm test
 
-# 运行安全回归全套检查（TypeScript 类型检查 + 测试 + Secret 扫描 + SAST 静态分析）
+# 运行安全回归全套检查（TypeScript 类型检查 + 五模块架构边界检查 + 测试 + Secret 扫描 + SAST 静态分析）
 npm run security:check
 
 # 运行生产依赖漏洞审计（Critical 级 Fail Closed）
@@ -169,36 +169,28 @@ npm run build:all
 ├── SECURITY_EXCEPTIONS.md          # 有期限的依赖漏洞豁免登记表
 ├── SECURITY_MODEL.md               # 正式安全模型、威胁边界矩阵与密码学限制说明
 ├── contracts/vault-proxy/          # T3N Wasmtime TEE 合约参考实现 (Rust + WIT)
-├── scripts/securityCheck.mjs       # 零依赖 Secret 扫描与 SAST 静态分析脚本
-├── src/
-│   ├── cli/
-│   │   └── vaultCli.ts             # Vault CLI（status, init, lock, unlock, passwd, rotate-dek）
-│   ├── daemon/
-│   │   └── server.ts               # 自托管隔离代理守护进程（Admin / Agent 双角色 Bearer Token）
-│   ├── core/
-│   │   ├── crypto.ts               # DEK/KEK 包装、Argon2id/scrypt KDF、AES-256-GCM、ECDSA P-256
-│   │   ├── keychainTypes.ts        # 浏览器安全 KeychainProvider 接口与 Vite 桥接适配
-│   │   ├── nodeKeychain.ts         # 跨平台 Keychain（macOS Keychain / Windows PasswordVault / Linux Secret Service）
-│   │   ├── storage.ts              # 统一存储适配（本地文件桥 / localStorage / 内存）
-│   │   ├── fileStore.ts            # 原子化 Node 本地文件存储 (0700/0600, .lock, fsync, revision 乐观锁)
-│   │   ├── bridgeMiddleware.ts     # 加固版 127.0.0.1 Vite Bridge（Token、Origin、CSRF 校验）
-│   │   ├── policyEngine.ts         # 只读不删、禁 DELETE、Egress 域名白名单、路径规范化、PersistentRateLimitStore
-│   │   ├── ssrfGuard.ts            # IPv4/IPv6 私网/Loopback/CGNAT/Metadata 防护、重定向与大小限制
-│   │   ├── nodeNetworkTransport.ts # Node Fail-Closed DNS 解析与固定 IP TLS/HTTP 传输
-│   │   ├── auditLedger.ts          # 独立 AuditJournal (vault.json.audit.json)、SHA-256 + ECDSA 与两阶段审计
-│   │   ├── responseScrubber.ts     # 纵深防御响应脱敏器（原文、JSON 转义、URL、Base64）
-│   │   ├── executionProvider.ts    # ExecutionProvider 生命周期与 T3 Fail-Closed 就绪校验
-│   │   ├── t3nAdapter.ts           # 按需懒加载 @terminal3/t3n-sdk 客户端、Quote 验签与远端 TEE 代理
-│   │   ├── vaultLifecycle.ts       # 信封 KDF/DEK 生命周期、锁/解锁、空闲自锁、改密与 DEK 轮换
-│   │   ├── httpProxyExecutor.ts    # 策略门禁 HTTP 代理执行器（本地与远端 TEE 分流）
-│   │   ├── enclaveVault.ts         # 核心信封加密凭证保险箱门面与 Secret CRUD
-│   │   ├── remoteProxyBackend.ts   # 自托管隔离代理守护进程 VaultBackend 客户端
-│   │   └── vaultBackend.ts         # VaultBackendRegistry（local-vault / remote-isolated-proxy / t3-remote-unattested / t3-hardware-tee）
-│   ├── hooks/
-│   │   └── useVaultController.ts   # 瘦身 vaultd 前端状态与轮询收敛 Hook
-│   ├── mcp/
-│   │   ├── handler.ts              # MCP JSON-RPC 2.0 工具路由
-│   │   └── server.ts               # Stdio MCP Server 入口（自动发现 vaultd 或直连/远端代理）
-│   └── components/                 # TopBar、DaemonConnectGate、VaultPanel、AuditLogPanel、VaultLockGate 等
-└── tests/                          # Vitest 测试套件（策略、SSRF、信封、Bridge、回归、远端代理）
+├── scripts/
+│   ├── checkArchitectureBoundaries.mjs # 五模块依赖边界检查脚本（check:arch）
+│   └── securityCheck.mjs               # 零依赖 Secret 扫描与 SAST 静态分析脚本
+├── packages/
+│   ├── clients/                        # 运行时模块 1：所有薄客户端（禁止在运行时越层导入 vaultd 内部实现）
+│   │   ├── shared/                     # remoteProxyBackend.ts 与共享客户端 API 适配
+│   │   ├── web/                        # 瘦身 Web 控制面板（App.tsx、hooks/、components/*）
+│   │   ├── cli/                        # vaultCli.ts（status, init, lock, unlock, passwd, rotate-dek）
+│   │   └── mcp/                        # Stdio MCP Server（server.ts、handler.ts）
+│   ├── client-vaultd-api/              # 契约边界 1：Client <-> vaultd（v1 DTO、错误码、Scope、传输契约）
+│   ├── vaultd/src/                     # 运行时模块 2：唯一控制权威守护进程
+│   │   ├── bootstrap/                  # Profile 注册与守护进程装配入口
+│   │   ├── api/                        # server.ts（HTTP/HTTPS API 网关、Bearer 鉴权与前端托管）
+│   │   ├── application/                # enclaveVault.ts、vaultLifecycle.ts、httpProxyExecutor.ts、executionProvider.ts
+│   │   ├── domain/                     # types.ts、crypto.ts、policyEngine.ts、ssrfGuard.ts、auditLedger.ts、responseScrubber.ts
+│   │   ├── profiles/                   # profileRouter.ts（每凭据路由）、vaultBackend.ts、t3nAdapter.ts
+│   │   └── infrastructure/             # fileStore.ts、nodeKeychain.ts、nodeNetworkTransport.ts、keychainTypes.ts、storage.ts
+│   ├── profile-spi/                    # 契约边界 2：vaultd <-> Profile（v1 SPI 与 Contract Testkit）
+│   └── profiles/                       # 运行时模块 3：执行位置实现
+│       ├── local/                      # LocalProfileProvider
+│       ├── remote-vaultd/              # RemoteVaultdProfileProvider（含委托防循环与跳数限制）
+│       ├── t3/                         # T3ProfileProvider（未通过硬件证明时 Fail Closed）
+│       └── _template/                  # 第三方 Profile SPI 脚手架模板
+└── tests/                              # Vitest 测试套件（12 个测试文件、52 个用例）
 ```
