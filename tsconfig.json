@@ -15,7 +15,13 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "types": ["vitest/globals"]
+    "types": ["vitest/globals"],
+    "baseUrl": ".",
+    "paths": {
+      "@agent-key-vault/client-vaultd-api": ["./packages/client-vaultd-api/src/v1/index.ts"],
+      "@agent-key-vault/profile-spi": ["./packages/profile-spi/src/v1/index.ts"],
+      "@agent-key-vault/profile-spi/testkit": ["./packages/profile-spi/src/testkit/contractSuite.ts"]
+    }
   },
-  "include": ["src", "tests"]
+  "include": ["src", "tests", "packages"]
 }

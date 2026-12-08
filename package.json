@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/*",
+    "packages/profiles/*"
+  ],
   "description": "Placeholder-based AI Agent credential vault & policy firewall with local envelope encryption, self-hosted isolated proxy, MCP server, and optional TEE backends.",
   "scripts": {
     "dev": "vite",
