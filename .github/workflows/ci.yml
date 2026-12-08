@@ -37,7 +37,7 @@ jobs:
       - name: Generate CycloneDX SBOM & Release Checksums
         run: |
           npm sbom --sbom-format=cyclonedx --omit=dev > sbom.cdx.json
-          sha256sum dist-daemon/server.mjs dist-mcp/server.mjs dist-cli/vault.mjs dist/index.html sbom.cdx.json > SHA256SUMS.txt
+          sha256sum dist/daemon/server.mjs dist/mcp/server.mjs dist/cli/vault.mjs dist/web/index.html sbom.cdx.json > SHA256SUMS.txt
 
       - name: Upload Build & SBOM Artifacts
         uses: actions/upload-artifact@v4
@@ -45,9 +45,6 @@ jobs:
           name: agent-key-vault-artifacts
           path: |
             dist/
-            dist-daemon/server.mjs
-            dist-mcp/server.mjs
-            dist-cli/vault.mjs
             sbom.cdx.json
             SHA256SUMS.txt
 

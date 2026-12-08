@@ -122,6 +122,7 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 function resolveDefaultWebDistDir(): string | undefined {
   const candidates = [
     process.env.AGENT_VAULT_WEB_DIR,
+    resolve(process.cwd(), "dist/web"),
     resolve(process.cwd(), "dist"),
   ].filter((p): p is string => Boolean(p));
 

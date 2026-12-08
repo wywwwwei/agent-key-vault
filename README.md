@@ -1,6 +1,6 @@
 # Agent Key Vault
 
-English | [简体中文](./README.zh-CN.md) | [Security Model](./SECURITY_MODEL.md)
+English | [简体中文](./docs/README.zh-CN.md) | [Security Model](./docs/SECURITY_MODEL.md)
 
 **A placeholder-based AI Agent credential vault & API policy firewall.** Runs locally by default with **Authoritative `vaultd` Daemon + Thin Web Control Plane + Local MCP Server** (for Cursor, Claude Desktop, Antigravity, OpenClaw), and supports **Self-Hosted Remote `vaultd`** (Docker / LAN / cloud with TLS) and **Terminal 3** (labeled **TEE** only when hardware quote attestation is cryptographically verified).
 
@@ -18,7 +18,7 @@ AI Agents need to call third-party APIs and internal services—but placing raw 
    - `scrubResponseForAgent()` (`responseScrubber.ts`) strips raw, JSON-escaped, URL-encoded, and Base64/Base64url secret variants plus common token patterns from upstream HTTP responses before returning text to the Agent *(defense-in-depth layer, not the core security boundary)*.
 3. **Pluggable `VaultBackend` Abstraction (3-Tier)**:
    - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, stored in `~/.agent-key-vault/vault.json` (managed by `vaultd` / CLI / MCP). *Not a hardware TEE.*
-   - **`remote-isolated-proxy` (Self-Hosted Isolated Proxy)**: Standalone HTTP/HTTPS/Docker daemon (`dist-daemon/server.mjs`) running on loopback or a separate container, LAN host, or cloud server (e.g. Aliyun ECS) with Admin/Agent role-separated Bearer tokens—serving the Thin Web Control Plane and isolating keys/DEK from the local Agent's OS user.
+   - **`remote-isolated-proxy` (Self-Hosted Isolated Proxy)**: Standalone HTTP/HTTPS/Docker daemon (`dist/daemon/server.mjs`) running on loopback or a separate container, LAN host, or cloud server (e.g. Aliyun ECS) with Admin/Agent role-separated Bearer tokens—serving the Thin Web Control Plane and isolating keys/DEK from the local Agent's OS user.
    - **`t3-remote-unattested` / `t3-hardware-tee` (Terminal 3 via lazy-loaded `@terminal3/t3n-sdk`)**: Connects to a Terminal 3 node (`testnet` / `sandbox` / `production`). Labeled as **TEE** (`t3-hardware-tee`) **only** when a pinned `TrustAnchor` is present and hardware attestation verification (`verifyDkgAttestation` / attested `T3nClient.handshake()`) succeeds; otherwise labeled `T3 Remote (Unattested)`.
 4. **Hash-Chained & Signed Audit Log (`vault.json.audit.json`)**: Every vault change, allowed request, and policy denial is appended to a separated **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256** (with two-phase `REQUEST_INTENT` + `COMPLETED`/`FAILED`/`DENIED` logging). Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when verified against an externally stored head hash or attested remote TEE signer).
 
@@ -26,7 +26,7 @@ AI Agents need to call third-party APIs and internal services—but placing raw 
 
 ## Security Boundaries & Non-Goals
 
-For the full threat analysis, see **[SECURITY_MODEL.md](./SECURITY_MODEL.md)**.
+For the full threat analysis, see **[docs/SECURITY_MODEL.md](./docs/SECURITY_MODEL.md)**.
 
 ### In Scope (What Agent Key Vault Defends Against)
 - **Prompt Injection trying to leak credentials**: The AI Agent context holds only `{{vault.*}}` placeholders and `last4` masks; upstream responses are scrubbed before returning to the Agent.
@@ -39,7 +39,7 @@ For the full threat analysis, see **[SECURITY_MODEL.md](./SECURITY_MODEL.md)**.
 - **Malicious process under the same OS user** (in `local-vault` mode): Same-UID processes can read unlocked process memory, access same-UID Keychain items, or modify local files.
 - **Local `root` or Administrator attackers**: Privileged local attackers can inspect memory, read files, replace binaries, or intercept inputs. Hardware TEEs protect *remote* node memory from cloud operators, not a compromised *local* endpoint.
 - **Malicious browser extensions**: Extensions with host/storage/debugging permissions can read page state or intercept `fetch`.
-- **Tampered local dependencies or build chain**: Compromised `npm` packages, bundler plugins, or modified `dist-mcp/server.mjs` run in the same trust boundary and can bypass policy checks.
+- **Tampered local dependencies or build chain**: Compromised `npm` packages, bundler plugins, or modified `dist/mcp/server.mjs` run in the same trust boundary and can bypass policy checks.
 - **Standalone local audit anti-forgery without external anchoring**: In `local-vault` mode, the ECDSA signing private key is wrapped by the DEK inside `vault.json`; once unlocked (or with Keychain/Master Password access), a local attacker could unwrap it and re-sign the chain unless you compare against an externally exported JSON proof / head hash.
 
 ---
@@ -51,7 +51,7 @@ flowchart LR
     U["User<br/>(Thin Web Control Plane)"] -->|"Admin Bearer: Add Key + Policies"| VD["Authoritative vaultd Daemon<br/>(Node.js, 127.0.0.1:8787 / TLS)"]
     CLI["Vault CLI<br/>(status / lock / passwd / rotate-dek)"] -->|"Routes via .vaultd.json"| VD
 
-    A["External AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(holds {{vault.*}} placeholder only)"| MCP["Local MCP Server<br/>(dist-mcp/server.mjs)"]
+    A["External AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(holds {{vault.*}} placeholder only)"| MCP["Local MCP Server<br/>(dist/mcp/server.mjs)"]
     MCP -->|"Agent Bearer via .vaultd.json"| VD
 
     VD -->|"EnclaveVault + Keychain/Argon2id"| FW{"Policy Firewall<br/>(Read-Only / No-Delete / Egress Allowlist)"}
@@ -80,9 +80,9 @@ Then pick the scenario you need:
 
 | Scenario | Commands to Run | What It Does |
 | :--- | :--- | :--- |
-| **1. Authoritative Daemon + Web Control Plane + MCP** *(Most Common)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | Starts `vaultd` (`http://127.0.0.1:8787`) serving the Thin Web Control Plane and authoritative vault runtime, plus builds `dist-mcp/server.mjs` for your IDE MCP config. |
-| **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP/HTTPS proxy daemon (`dist-daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
-| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation via `vaultd` (fails closed if `vaultd` is stopped unless `--offline` is passed). |
+| **1. Authoritative Daemon + Web Control Plane + MCP** *(Most Common)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | Starts `vaultd` (`http://127.0.0.1:8787`) serving the Thin Web Control Plane and authoritative vault runtime, plus builds `dist/mcp/server.mjs` for your IDE MCP config. |
+| **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP/HTTPS proxy daemon (`dist/daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
+| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist/cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation via `vaultd` (fails closed if `vaultd` is stopped unless `--offline` is passed). |
 | **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, 5-module architecture boundary check (`check:arch`), Vitest suite, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
 
 ---
@@ -106,13 +106,13 @@ Build the standalone MCP server bundle:
 ```bash
 npm run build:mcp
 ```
-This outputs `dist-mcp/server.mjs`. Add it to your MCP client configuration (e.g. Cursor `~/.cursor/mcp.json` or Claude Desktop `claude_desktop_config.json`):
+This outputs `dist/mcp/server.mjs`. Add it to your MCP client configuration (e.g. Cursor `~/.cursor/mcp.json` or Claude Desktop `claude_desktop_config.json`):
 ```json
 {
   "mcpServers": {
     "agent-key-vault": {
       "command": "node",
-      "args": ["/absolute/path/to/agent-key-vault/dist-mcp/server.mjs"],
+      "args": ["/absolute/path/to/agent-key-vault/dist/mcp/server.mjs"],
       "env": {
         "AGENT_VAULT_PATH": "~/.agent-key-vault/vault.json"
       }
@@ -128,15 +128,15 @@ This outputs `dist-mcp/server.mjs`. Add it to your MCP client configuration (e.g
 - `vault_audit_recent`: Returns recent audit log entries plus SHA-256 / ECDSA chain verification status.
 
 ### 3. Vault CLI (`lock`, `unlock`, `passwd`, `rotate-dek`)
-Build and run the Vault CLI (`dist-cli/vault.mjs`):
+Build and run the Vault CLI (`dist/cli/vault.mjs`):
 ```bash
 npm run build:cli
-node dist-cli/vault.mjs status
-node dist-cli/vault.mjs init              # Uses OS Keychain if available, or --password
-node dist-cli/vault.mjs unlock
-node dist-cli/vault.mjs lock
-node dist-cli/vault.mjs passwd            # Change master password (re-wraps DEK only)
-node dist-cli/vault.mjs rotate-dek        # Rotate DEK & re-encrypt all secrets with fresh nonces
+node dist/cli/vault.mjs status
+node dist/cli/vault.mjs init              # Uses OS Keychain if available, or --password
+node dist/cli/vault.mjs unlock
+node dist/cli/vault.mjs lock
+node dist/cli/vault.mjs passwd            # Change master password (re-wraps DEK only)
+node dist/cli/vault.mjs rotate-dek        # Rotate DEK & re-encrypt all secrets with fresh nonces
 ```
 
 ### 4. Connecting to Remote `vaultd` Instances
@@ -156,7 +156,7 @@ npm run security:check
 # Run production dependency vulnerability audit (Fail Closed on Critical)
 npm run audit:prod
 
-# Build Web Control Plane (dist/), MCP Server (dist-mcp/), CLI (dist-cli/), and Isolated Daemon (dist-daemon/)
+# Build Web Control Plane (dist/), MCP Server (dist/mcp/), CLI (dist/cli/), and Isolated Daemon (dist/daemon/)
 npm run build:all
 ```
 

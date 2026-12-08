@@ -1,6 +1,6 @@
 # Agent Key Vault
 
-[English](./README.md) | 简体中文 | [安全模型 (Security Model)](./SECURITY_MODEL.md)
+[English](../README.md) | 简体中文 | [安全模型 (Security Model)](./SECURITY_MODEL.md)
 
 **基于占位符与策略防火墙的 AI Agent 凭证保险箱。** 默认通过 **权威 `vaultd` 守护进程 + 瘦身 Web 控制台 + 本地 MCP Server** 开箱即用（支持 Cursor、Claude Desktop、Antigravity、OpenClaw），支持 **Self-Hosted Remote `vaultd`（Docker / 局域网 / 云端 TLS 隔离代理）** 与 **Terminal 3** 接入（仅在真实硬件 TEE 且远程证明验证通过时标注为 **TEE**）。
 
@@ -18,7 +18,7 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
    - `scrubResponseForAgent()`（`responseScrubber.ts`）会在上游 HTTP 响应返回给 Agent 前清洗掉原始、JSON 转义、URL 编码、Base64/Base64url 变体及常见 Token 模式*（属纵深防御层，而非核心安全边界）*。
 3. **可插拔的 `VaultBackend` 三层后端抽象**：
    - **`local-vault`（默认，零外部依赖）**：本地软件加密库（AES-256-GCM + ECDSA P-256），由 `vaultd` / CLI / MCP 存储在 `~/.agent-key-vault/vault.json`。**不属于硬件 TEE。**
-   - **`remote-isolated-proxy`（自托管隔离代理守护进程）**：运行在回环地址或独立 Docker 容器、局域网主机、云服务器（如阿里云 ECS）上的 HTTP/HTTPS 代理服务（`dist-daemon/server.mjs`），提供 Admin / Agent 双角色 Token 鉴权，托管瘦身 Web 控制台并将密钥与 DEK 与本地 Agent 进程彻底隔离。
+   - **`remote-isolated-proxy`（自托管隔离代理守护进程）**：运行在回环地址或独立 Docker 容器、局域网主机、云服务器（如阿里云 ECS）上的 HTTP/HTTPS 代理服务（`dist/daemon/server.mjs`），提供 Admin / Agent 双角色 Token 鉴权，托管瘦身 Web 控制台并将密钥与 DEK 与本地 Agent 进程彻底隔离。
    - **`t3-remote-unattested` / `t3-hardware-tee`（Terminal 3 接入）**：按需懒加载 `@terminal3/t3n-sdk` 连接 Terminal 3 节点（`testnet` / `sandbox` / `production`）。**仅当**存在受信 `TrustAnchor` 且硬件 Quote 远程证明验证通过（`verifyDkgAttestation` / 已验证的 `T3nClient.handshake()`）时才标注为 **`TEE`**（`t3-hardware-tee`）；否则明确标注为 `T3 Remote (Unattested)`。
 4. **SHA-256 哈希链与 ECDSA 签名审计日志（`vault.json.audit.json`）**：每次 Vault 变更、放行调用和策略拦截均写入独立的追加式链式账本（`prevHash → entryHash`，支持 `REQUEST_INTENT` + `COMPLETED`/`FAILED`/`DENIED` 两阶段审计）并附带 **ECDSA P-256** 签名，可检测文件损坏、截断和未重新签名的事后篡改（若配合外部备份的头部哈希或远程已验证 TEE 签名者，可进一步检测整链重签伪造）。
 
@@ -39,7 +39,7 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
 - **同一操作系统用户下的恶意进程**（`local-vault` 模式）：同 UID 进程可读取已解锁状态下的进程内存、访问同 UID 钥匙串或修改本地文件。
 - **本机 `root` 或管理员权限攻击者**：特权攻击者可检查进程内存、读取磁盘文件、替换本地二进制或截获输入。硬件 TEE 保护的是**远端**节点内存免受云运营商窥探，无法防御已沦陷的**本地**终端。
 - **恶意浏览器扩展**：拥有主机/存储/调试权限的恶意扩展可读取页面 DOM、拦截 `fetch` 或访问扩展存储。
-- **本地依赖或构建链被篡改**：被污染的 `npm` 包、构建插件或被修改的 `dist-mcp/server.mjs` 运行在同一信任边界内，可直接绕过策略或窃取解封密钥。
+- **本地依赖或构建链被篡改**：被污染的 `npm` 包、构建插件或被修改的 `dist/mcp/server.mjs` 运行在同一信任边界内，可直接绕过策略或窃取解封密钥。
 - **无外部锚定的本地单机防整链重签**：在 `local-vault` 模式下，签名私钥由 DEK 包装后保存在 `vault.json` 内；一旦保险箱处于解锁状态（或攻击者掌握主密码/同 UID Keychain 权限），即可解封私钥并重签整条链，除非你与先前导出到本机之外的 JSON 存证 / 头部哈希进行比对。
 
 ---
@@ -51,7 +51,7 @@ flowchart LR
     U["用户<br/>(瘦身 Web 控制面板)"] -->|"Admin Bearer: 添加 Key 与策略"| VD["权威 vaultd 守护进程<br/>(Node.js, 127.0.0.1:8787 / TLS)"]
     CLI["Vault CLI<br/>(status / lock / passwd / rotate-dek)"] -->|"通过 .vaultd.json 路由"| VD
 
-    A["外部 AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(仅持有 {{vault.*}} 占位符)"| MCP["本地 MCP Server<br/>(dist-mcp/server.mjs)"]
+    A["外部 AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(仅持有 {{vault.*}} 占位符)"| MCP["本地 MCP Server<br/>(dist/mcp/server.mjs)"]
     MCP -->|"Agent Bearer via .vaultd.json"| VD
 
     VD -->|"EnclaveVault + Keychain/Argon2id"| FW{"策略防火墙<br/>(只读不删 / 禁 DELETE / Egress 域名白名单)"}
@@ -80,9 +80,9 @@ npm install
 
 | 使用场景 | 需要运行的指令 | 说明 |
 | :--- | :--- | :--- |
-| **1. 权威守护进程 + Web 控制台 + MCP** *(最常用)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | 启动 `vaultd`（`http://127.0.0.1:8787`）同时提供瘦身 Web 控制台与权威后端运行态，并构建 `dist-mcp/server.mjs` 供 IDE MCP 接入。 |
-| **2. 独立隔离代理服务（本地 Docker / 局域网 / 阿里云）** | `npm run daemon`<br/>*(或用 `Dockerfile` 容器部署)* | 启动独立 HTTP/HTTPS 隔离代理守护进程（`dist-daemon/server.mjs`，端口 `8787`），自带 Admin / Agent 双角色 Token。 |
-| **3. 命令行密钥运维（锁/解锁/改密/轮换 DEK）** | `npm run build:cli`<br/>`node dist-cli/vault.mjs status` | 通过 `vaultd` 管理保险箱状态、主密码与 DEK 轮换（未检测到 `vaultd` 时 Fail Closed，仅在 `vaultd` 停止时可显式加 `--offline`）。 |
+| **1. 权威守护进程 + Web 控制台 + MCP** *(最常用)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | 启动 `vaultd`（`http://127.0.0.1:8787`）同时提供瘦身 Web 控制台与权威后端运行态，并构建 `dist/mcp/server.mjs` 供 IDE MCP 接入。 |
+| **2. 独立隔离代理服务（本地 Docker / 局域网 / 阿里云）** | `npm run daemon`<br/>*(或用 `Dockerfile` 容器部署)* | 启动独立 HTTP/HTTPS 隔离代理守护进程（`dist/daemon/server.mjs`，端口 `8787`），自带 Admin / Agent 双角色 Token。 |
+| **3. 命令行密钥运维（锁/解锁/改密/轮换 DEK）** | `npm run build:cli`<br/>`node dist/cli/vault.mjs status` | 通过 `vaultd` 管理保险箱状态、主密码与 DEK 轮换（未检测到 `vaultd` 时 Fail Closed，仅在 `vaultd` 停止时可显式加 `--offline`）。 |
 | **4. 跑测试、安全扫描与全量构建** | `npm run security:check`<br/>`npm run build:all` | 执行 TypeScript 校验、五模块依赖边界检查（`check:arch`）、Vitest 测试、Secret/SAST 扫描及 Web/MCP/CLI/Daemon 全量构建。 |
 
 ---
@@ -106,13 +106,13 @@ npm run daemon
 ```bash
 npm run build:mcp
 ```
-生成 `dist-mcp/server.mjs` 后，在你的 MCP 客户端配置文件（例如 Cursor 的 `~/.cursor/mcp.json` 或 Claude Desktop 配置）中加入：
+生成 `dist/mcp/server.mjs` 后，在你的 MCP 客户端配置文件（例如 Cursor 的 `~/.cursor/mcp.json` 或 Claude Desktop 配置）中加入：
 ```json
 {
   "mcpServers": {
     "agent-key-vault": {
       "command": "node",
-      "args": ["/你的项目绝对路径/agent-key-vault/dist-mcp/server.mjs"],
+      "args": ["/你的项目绝对路径/agent-key-vault/dist/mcp/server.mjs"],
       "env": {
         "AGENT_VAULT_PATH": "~/.agent-key-vault/vault.json"
       }
@@ -128,15 +128,15 @@ npm run build:mcp
 - `vault_audit_recent`：查询最近操作日志并校验 SHA-256 + ECDSA 链一致性。
 
 ### 3. Vault CLI（`lock`、`unlock`、`passwd`、`rotate-dek`）
-构建并运行 Vault CLI（`dist-cli/vault.mjs`）：
+构建并运行 Vault CLI（`dist/cli/vault.mjs`）：
 ```bash
 npm run build:cli
-node dist-cli/vault.mjs status
-node dist-cli/vault.mjs init              # 系统钥匙串可用时默认使用，或指定 --password
-node dist-cli/vault.mjs unlock
-node dist-cli/vault.mjs lock
-node dist-cli/vault.mjs passwd            # 修改主密码（仅重包装 DEK）
-node dist-cli/vault.mjs rotate-dek        # 轮换 DEK 并用新 Nonce 重加密全部 Secret
+node dist/cli/vault.mjs status
+node dist/cli/vault.mjs init              # 系统钥匙串可用时默认使用，或指定 --password
+node dist/cli/vault.mjs unlock
+node dist/cli/vault.mjs lock
+node dist/cli/vault.mjs passwd            # 修改主密码（仅重包装 DEK）
+node dist/cli/vault.mjs rotate-dek        # 轮换 DEK 并用新 Nonce 重加密全部 Secret
 ```
 
 ### 4. 连接远端 `vaultd` 实例
@@ -156,7 +156,7 @@ npm run security:check
 # 运行生产依赖漏洞审计（Critical 级 Fail Closed）
 npm run audit:prod
 
-# 构建全部产物：Web 控制面板 (dist/)、MCP Server (dist-mcp/)、CLI (dist-cli/)、隔离代理 (dist-daemon/)
+# 构建全部产物：Web 控制面板 (dist/)、MCP Server (dist/mcp/)、CLI (dist/cli/)、隔离代理 (dist/daemon/)
 npm run build:all
 ```
 

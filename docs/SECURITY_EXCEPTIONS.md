@@ -26,7 +26,7 @@ Production CI enforces **Fail-Closed** checks via `npm run audit:prod` (`npm aud
 - **Severity**: Critical / Moderate (Dev/Test Toolchain Only)
 - **Upstream Status**: Fix requires upgrading to `vitest@5.x`, which requires `node >= 22.12.0` (while the supported baseline includes Node.js 20 LTS).
 - **Reachability & Risk Analysis**:
-  - Strictly `devDependencies`; excluded from production runtime bundles (`dist/`, `dist-cli/`, `dist-mcp/`, `dist-daemon/`, `npm audit --omit=dev`).
+  - Strictly `devDependencies`; excluded from production runtime bundles (`dist/`, `dist/cli/`, `dist/mcp/`, `dist/daemon/`, `npm audit --omit=dev`).
   - Only executed locally and in ephemeral CI runners during test/build steps on trusted repository source.
 - **Compensating Controls**:
   - Excluded from production installs (`npm ci --omit=dev`) and Docker production images.

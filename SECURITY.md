@@ -18,5 +18,5 @@ Include:
 ## Vulnerability Disclosure & Exceptions
 
 - Production dependency audits run fail-closed in CI (`npm run audit:prod`).
-- Time-bound upstream exceptions are tracked in [SECURITY_EXCEPTIONS.md](./SECURITY_EXCEPTIONS.md) with reachability analysis, compensating controls, owner, and expiry date.
-- Formal threat boundaries are documented in [SECURITY_MODEL.md](./SECURITY_MODEL.md).
+- Time-bound upstream exceptions are tracked in [docs/SECURITY_EXCEPTIONS.md](./docs/SECURITY_EXCEPTIONS.md) with reachability analysis, compensating controls, owner, and expiry date.
+- Formal threat boundaries are documented in [docs/SECURITY_MODEL.md](./docs/SECURITY_MODEL.md).

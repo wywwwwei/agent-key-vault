@@ -1,9 +1,20 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import autoprefixer from "autoprefixer";
+import tailwindcss from "tailwindcss";
 import { resolve } from "path";
 
 export default defineConfig({
+  root: resolve(__dirname, "packages/clients/web"),
   plugins: [react()],
+  css: {
+    postcss: {
+      plugins: [
+        tailwindcss(resolve(__dirname, "packages/clients/web/tailwind.config.js")),
+        autoprefixer(),
+      ],
+    },
+  },
   server: {
     host: "127.0.0.1",
     proxy: {
@@ -25,11 +36,11 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
-    outDir: "dist",
+    outDir: resolve(__dirname, "dist/web"),
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        main: resolve(__dirname, "index.html"),
+        main: resolve(__dirname, "packages/clients/web/index.html"),
       },
     },
   },

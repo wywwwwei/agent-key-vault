@@ -1,8 +1,5 @@
 node_modules
 dist
-dist-mcp
-dist-cli
-dist-daemon
 .DS_Store
 *.log
 sbom.cdx.json
