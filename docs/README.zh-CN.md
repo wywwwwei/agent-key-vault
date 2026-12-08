@@ -192,6 +192,6 @@ npm run build:all
 │       ├── local/                      # LocalProfileProvider
 │       ├── remote-vaultd/              # RemoteVaultdProfileProvider（含委托防循环与跳数限制）
 │       ├── t3/                         # T3ProfileProvider + TEE 合约参考实现（contracts/vault-proxy）
-│       └── _template/                  # 第三方 Profile SPI 脚手架模板
+│       └── template/                   # 第三方 Profile SPI 脚手架模板
 └── tests/                              # Vitest 测试套件（12 个测试文件、52 个用例）
 ```

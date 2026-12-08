@@ -192,6 +192,6 @@ npm run build:all
 │       ├── local/                      # LocalProfileProvider
 │       ├── remote-vaultd/              # RemoteVaultdProfileProvider (with delegation loop/hop checks)
 │       ├── t3/                         # T3ProfileProvider + reference Wasmtime TEE contract (contracts/vault-proxy)
-│       └── _template/                  # Third-party Profile SPI scaffold
+│       └── template/                   # Third-party Profile SPI scaffold
 └── tests/                              # Vitest test suite (52 tests across 12 files)
 ```
