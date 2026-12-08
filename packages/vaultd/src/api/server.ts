@@ -1,22 +1,30 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as https from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ProfileSpiError } from "@agent-key-vault/profile-spi";
 import { EnclaveVault } from "../application/enclaveVault";
-import { FileKeyValueStore, getDefaultVaultFilePath } from "../infrastructure/fileStore";
+import {
+  FileKeyValueStore,
+  getDefaultVaultFilePath,
+  isOfflineLockActive,
+} from "../infrastructure/fileStore";
 import { createNodeKeychainProvider } from "../infrastructure/nodeKeychain";
 import { createNodeDnsResolver, createNodePinnedFetch } from "../infrastructure/nodeNetworkTransport";
 import { PersistentRateLimitStore } from "../domain/policyEngine";
 import { isLoopbackHostname } from "../../../clients/shared/remoteProxyBackend";
 import { ActorContext, CredentialPolicy, HttpMethod, T3nEnvironment, VaultError } from "../domain/types";
+import { ProfileRouter } from "../profiles/profileRouter";
 import { VaultBackendRegistry } from "../profiles/vaultBackend";
 
 export interface IsolatedDaemonOptions {
   vault: EnclaveVault;
   registry?: VaultBackendRegistry;
+  profileRouter?: ProfileRouter;
+  authorityId?: string;
   adminToken: string;
   agentToken: string;
   agentId?: string;
@@ -186,6 +194,8 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
     injectLoopbackAdminToken = false,
   } = options;
   const registry = options.registry ?? new VaultBackendRegistry(vault);
+  const profileRouter = options.profileRouter;
+  const authorityId = options.authorityId || `vaultd:${process.pid}`;
 
   const authenticate = (req: IncomingMessage): DaemonRole | null => {
     const auth = req.headers.authorization;
@@ -227,9 +237,14 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
       return;
     }
 
+    const requestId = randomUUID();
+    const sessionId = `${role}:${authorityId}`;
+    const meta = { requestId, authorityId, sessionId };
+
     const requireAdmin = (): boolean => {
       if (role !== "admin") {
         sendJson(res, 403, {
+          ...meta,
           error: "Forbidden: Agent token is scoped to execution/capabilities only; Admin token required.",
           code: "ADMIN_ROLE_REQUIRED",
         });
@@ -242,18 +257,34 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
       if (method === "GET" && path === "/v1/health") {
         const lock = await vault.getStatus();
         sendJson(res, 200, {
+          ...meta,
           ok: true,
           service: "agent-key-vault-isolated-daemon",
           role,
           initialized: lock.initialized,
           locked: lock.locked,
+          authoritativeState: {
+            initialized: lock.initialized,
+            locked: lock.locked,
+            secretCount: lock.secretCount,
+            defaultProfileId: profileRouter?.getDefaultProfileId() ?? "local-vault",
+          },
         });
         return;
       }
 
       if (method === "GET" && path === "/v1/status") {
         const status = await vault.getStatus();
-        sendJson(res, 200, status);
+        sendJson(res, 200, {
+          ...meta,
+          ...status,
+          authoritativeState: {
+            initialized: status.initialized,
+            locked: status.locked,
+            secretCount: status.secretCount,
+            defaultProfileId: profileRouter?.getDefaultProfileId() ?? "local-vault",
+          },
+        });
         return;
       }
 
@@ -261,7 +292,15 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
         if (!requireAdmin()) return;
         const body = await readJsonBody(req);
         const status = await vault.initialize(body as Parameters<EnclaveVault["initialize"]>[0]);
-        sendJson(res, 200, status);
+        sendJson(res, 200, {
+          ...meta,
+          ...status,
+          authoritativeState: {
+            initialized: status.initialized,
+            locked: status.locked,
+            secretCount: status.secretCount,
+          },
+        });
         return;
       }
 
@@ -269,14 +308,31 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
         if (!requireAdmin()) return;
         const body = await readJsonBody(req);
         const status = await vault.unlock(typeof body.password === "string" ? body.password : undefined);
-        sendJson(res, 200, status);
+        sendJson(res, 200, {
+          ...meta,
+          ...status,
+          authoritativeState: {
+            initialized: status.initialized,
+            locked: status.locked,
+            secretCount: status.secretCount,
+          },
+        });
         return;
       }
 
       if (method === "POST" && path === "/v1/lock") {
         if (!requireAdmin()) return;
         vault.lock();
-        sendJson(res, 200, await vault.getStatus());
+        const status = await vault.getStatus();
+        sendJson(res, 200, {
+          ...meta,
+          ...status,
+          authoritativeState: {
+            initialized: status.initialized,
+            locked: status.locked,
+            secretCount: status.secretCount,
+          },
+        });
         return;
       }
 
@@ -284,11 +340,20 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
         if (!requireAdmin()) return;
         const body = await readJsonBody(req);
         if (typeof body.ms !== "number" || !Number.isFinite(body.ms)) {
-          sendJson(res, 400, { error: "Missing numeric ms", code: "BAD_REQUEST" });
+          sendJson(res, 400, { ...meta, error: "Missing numeric ms", code: "BAD_REQUEST" });
           return;
         }
         vault.setIdleTimeoutMs(body.ms);
-        sendJson(res, 200, await vault.getStatus());
+        const status = await vault.getStatus();
+        sendJson(res, 200, {
+          ...meta,
+          ...status,
+          authoritativeState: {
+            initialized: status.initialized,
+            locked: status.locked,
+            secretCount: status.secretCount,
+          },
+        });
         return;
       }
 
@@ -373,21 +438,105 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
           callerMetadata: typeof body.actor === "string" ? body.actor : undefined,
         };
 
+        const credentialId = String(body.credentialId || "");
+        const execMethod = String(body.method || "GET").toUpperCase() as HttpMethod;
+        const execUrl = String(body.url || "");
+        const execHeaders = (body.headers as Record<string, string> | undefined) ?? undefined;
+        const execBody = typeof body.body === "string" ? body.body : undefined;
+        const execTimeoutMs = typeof body.timeoutMs === "number" ? body.timeoutMs : undefined;
+        const execDryRun = typeof body.dryRun === "boolean" ? body.dryRun : undefined;
+
+        if (profileRouter) {
+          const descriptor = await vault.getCredentialExecutionDescriptor(credentialId);
+          const spiResult = await profileRouter.executeForCredential(descriptor, {
+            requestId,
+            credential: {
+              credentialId: descriptor.id,
+              placeholder: descriptor.placeholder,
+              headerName: descriptor.headerName,
+              headerPrefix: descriptor.headerPrefix,
+            },
+            method: execMethod,
+            url: execUrl,
+            headers: execHeaders,
+            body: execBody,
+            timeoutMs: execTimeoutMs,
+            dryRun: execDryRun,
+            delegation:
+              body.delegation && typeof body.delegation === "object"
+                ? (body.delegation as {
+                    requestId: string;
+                    originAuthorityId: string;
+                    authorityChain: string[];
+                    hopCount: number;
+                    maxHops: number;
+                  })
+                : undefined,
+          });
+          const allowed = spiResult.headers?.["x-akv-allowed"] !== "false";
+          const denyReason = spiResult.headers?.["x-akv-deny-reason"] || undefined;
+          sendJson(res, 200, {
+            ...meta,
+            allowed,
+            statusCode: spiResult.status,
+            sanitizedBody: spiResult.body,
+            denyReason,
+            evidence: spiResult.evidence,
+            trace: {
+              id: `trace_${nowMs}`,
+              timestampMs: nowMs,
+              stepTitle: String(body.stepTitle || "Profile SPI Execution"),
+              plannerPayload: {
+                method: execMethod,
+                url: execUrl,
+                headers: execHeaders ?? {},
+              },
+              enclaveVerdict: {
+                allowed,
+                ruleMatched: allowed ? "PROFILE_SPI_ALLOWED" : "PROFILE_SPI_DENIED",
+                reason: denyReason,
+                method: execMethod,
+                host: (() => {
+                  try {
+                    return new URL(execUrl).hostname;
+                  } catch {
+                    return "";
+                  }
+                })(),
+                path: (() => {
+                  try {
+                    return new URL(execUrl).pathname;
+                  } catch {
+                    return "";
+                  }
+                })(),
+              },
+              sanitizedOutputPreview: spiResult.body.slice(0, 500),
+              statusCode: spiResult.status,
+              latencyMs: Date.now() - nowMs,
+              auditHash: spiResult.headers?.["x-akv-audit-hash"] || "",
+              auditSeq: Number(spiResult.headers?.["x-akv-audit-seq"] || 0),
+              simulatedUpstream: Boolean(execDryRun),
+            },
+          });
+          return;
+        }
+
         const result = await registry.getBackend().executeProxy({
-          credentialId: String(body.credentialId || ""),
+          credentialId,
           actor: actorContext.actorId,
           actorContext,
           stepTitle: String(body.stepTitle || "Remote Isolated Proxy Execution"),
-          method: String(body.method || "GET").toUpperCase() as HttpMethod,
-          url: String(body.url || ""),
-          headers: (body.headers as Record<string, string> | undefined) ?? undefined,
-          body: typeof body.body === "string" ? body.body : undefined,
+          method: execMethod,
+          url: execUrl,
+          headers: execHeaders,
+          body: execBody,
           followRedirects: typeof body.followRedirects === "boolean" ? body.followRedirects : undefined,
           maxRedirects: typeof body.maxRedirects === "number" ? body.maxRedirects : undefined,
-          timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
-          dryRun: typeof body.dryRun === "boolean" ? body.dryRun : undefined,
+          timeoutMs: execTimeoutMs,
+          dryRun: execDryRun,
         });
-        sendJson(res, 200, result);
+        sendJson(res, 200, { ...meta, ...result });
         return;
       }
 
@@ -485,6 +634,19 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
 
       sendJson(res, 404, { error: "Not found", code: "NOT_FOUND" });
     } catch (err) {
+      if (err instanceof ProfileSpiError) {
+        const status =
+          err.code === "DELEGATION_LOOP_DETECTED" || err.code === "DELEGATION_HOP_LIMIT"
+            ? 400
+            : 503;
+        sendJson(res, status, {
+          ...meta,
+          error: err.message,
+          code: err.code,
+          profileId: err.profileId,
+        });
+        return;
+      }
       if (err instanceof VaultError) {
         const status =
           err.code === "VAULT_LOCKED"
@@ -507,8 +669,17 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
   };
 }
 
-export async function startIsolatedDaemon() {
+export interface StartDaemonBootstrapOptions {
+  createProfileRouter?: (vault: EnclaveVault, registry: VaultBackendRegistry) => ProfileRouter;
+}
+
+export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions = {}) {
   const vaultPath = getDefaultVaultFilePath();
+  if (isOfflineLockActive(vaultPath)) {
+    throw new Error(
+      `Refusing to start vaultd because an explicit offline process holds ${vaultPath}.offline.lock.`
+    );
+  }
   const store = new FileKeyValueStore(vaultPath);
   const keychain = createNodeKeychainProvider();
   const rateLimitStore = new PersistentRateLimitStore(
@@ -525,6 +696,14 @@ export async function startIsolatedDaemon() {
     pinnedFetch: createNodePinnedFetch(),
     rateLimitStore,
   });
+
+  const recovered = await vault.ledger.recoverDanglingIntents("vaultd:startup-recovery");
+  if (recovered.length > 0) {
+    console.error(`[agent-vault-daemon] Recovered ${recovered.length} dangling audit intent(s) as UNKNOWN`);
+  }
+
+  const registry = new VaultBackendRegistry(vault);
+  const profileRouter = bootstrap.createProfileRouter?.(vault, registry);
 
   const status = await vault.getStatus();
   if (status.initialized) {
@@ -566,6 +745,8 @@ export async function startIsolatedDaemon() {
   const webDistDir = resolveDefaultWebDistDir();
   const handler = createIsolatedDaemonHandler({
     vault,
+    registry,
+    profileRouter,
     adminToken,
     agentToken,
     agentId: process.env.AGENT_VAULT_AGENT_ID,

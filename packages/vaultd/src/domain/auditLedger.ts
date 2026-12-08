@@ -333,4 +333,61 @@ export class AuditLedger {
     }
     await this.store.removeItem(LEDGER_STORAGE_KEY);
   }
+
+  /**
+   * Scans the journal for dangling REQUEST_INTENT / REQUEST_STARTED entries
+   * that have no terminal outcome (COMPLETED / DENIED / FAILED / UNKNOWN)
+   * and appends an UNKNOWN recovery record for each.
+   */
+  async recoverDanglingIntents(actor = "vaultd:startup-recovery"): Promise<AuditEntry[]> {
+    const entries = await this.getEntries();
+    const terminalIntentSeqs = new Set<number>();
+    const activeByIntentSeq = new Map<number, AuditEntry>();
+
+    for (const entry of entries) {
+      if (
+        entry.phase === "COMPLETED" ||
+        entry.phase === "DENIED" ||
+        entry.phase === "FAILED" ||
+        entry.phase === "UNKNOWN"
+      ) {
+        if (typeof entry.intentSeq === "number") {
+          terminalIntentSeqs.add(entry.intentSeq);
+        }
+      } else if (entry.phase === "REQUEST_INTENT") {
+        activeByIntentSeq.set(entry.seq, entry);
+      } else if (entry.phase === "REQUEST_STARTED" && typeof entry.intentSeq === "number") {
+        activeByIntentSeq.set(entry.intentSeq, entry);
+      }
+    }
+
+    const recovered: AuditEntry[] = [];
+    for (const [intentSeq, lastEntry] of activeByIntentSeq.entries()) {
+      if (terminalIntentSeqs.has(intentSeq)) continue;
+      const entry = await this.append({
+        executionMode: lastEntry.executionMode,
+        requestedProvider: lastEntry.requestedProvider ?? lastEntry.executionMode,
+        effectiveProvider: lastEntry.effectiveProvider ?? lastEntry.executionMode,
+        phase: "UNKNOWN",
+        intentSeq,
+        actor,
+        credentialId: lastEntry.credentialId,
+        credentialName: lastEntry.credentialName,
+        placeholder: lastEntry.placeholder,
+        method: lastEntry.method,
+        targetUrl: lastEntry.targetUrl,
+        egressHost: lastEntry.egressHost,
+        verdict: "DENIED",
+        statusCode: 500,
+        denyReason: `Recovered dangling ${lastEntry.phase} (seq=${intentSeq}) after crash or incomplete execution`,
+        policySummary: lastEntry.policySummary,
+        requestPayloadForDigest: {
+          recoveredIntentSeq: intentSeq,
+          lastPhase: lastEntry.phase,
+        },
+      });
+      recovered.push(entry);
+    }
+    return recovered;
+  }
 }

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { EnclaveVault } from "../../vaultd/src/application/enclaveVault";
-import { FileKeyValueStore, getDefaultVaultFilePath } from "../../vaultd/src/infrastructure/fileStore";
+import { acquireExclusiveOfflineLock, FileKeyValueStore, getDefaultVaultFilePath } from "../../vaultd/src/infrastructure/fileStore";
 import { createNodeKeychainProvider } from "../../vaultd/src/infrastructure/nodeKeychain";
 import { RemoteIsolatedProxyBackend } from "../shared/remoteProxyBackend";
 import { VaultError } from "../../vaultd/src/domain/types";
@@ -98,6 +98,10 @@ async function main() {
     throw new Error(
       `No active vaultd authority found. Start vaultd ('npm run daemon') or set AGENT_VAULT_REMOTE_URL + AGENT_VAULT_ADMIN_TOKEN. Pass --offline explicitly only when vaultd is stopped.`
     );
+  }
+
+  if (offlineMode) {
+    acquireExclusiveOfflineLock(vaultPath);
   }
 
   const store = new FileKeyValueStore(vaultPath);

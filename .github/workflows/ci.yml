@@ -25,11 +25,31 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: 5-Module Architecture Boundary Check
+        run: npm run check:arch
+
       - name: Unit & Security Regression Tests
         run: npm test
 
-      - name: Build Web, Extension, MCP & CLI
+      - name: Build Web, MCP, CLI & Daemon
         run: npm run build:all
+
+      - name: Generate CycloneDX SBOM & Release Checksums
+        run: |
+          npm sbom --sbom-format=cyclonedx --omit=dev > sbom.cdx.json
+          sha256sum dist-daemon/server.mjs dist-mcp/server.mjs dist-cli/vault.mjs dist/index.html sbom.cdx.json > SHA256SUMS.txt
+
+      - name: Upload Build & SBOM Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-key-vault-artifacts
+          path: |
+            dist/
+            dist-daemon/server.mjs
+            dist-mcp/server.mjs
+            dist-cli/vault.mjs
+            sbom.cdx.json
+            SHA256SUMS.txt
 
       - name: Secret Scan & SAST
         run: |

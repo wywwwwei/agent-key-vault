@@ -1,6 +1,7 @@
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -10,6 +11,7 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -449,5 +451,76 @@ export class FileKeyValueStore implements KeyValueStore {
       delete root[key];
       this.writeAtomic(root);
     });
+  }
+}
+
+/**
+ * Acquires a persistent process-level exclusive lock for explicit offline mode
+ * (`--offline` / `AGENT_VAULT_OFFLINE=1`), preventing concurrent offline writers
+ * or coexisting with an active vaultd instance.
+ */
+export function acquireExclusiveOfflineLock(vaultPath: string): () => void {
+  const lockFile = `${vaultPath}.offline.lock`;
+  mkdirSync(dirname(lockFile), { recursive: true, mode: 0o700 });
+
+  const tryCreate = () => {
+    const fd = openSync(lockFile, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+    try {
+      writeSync(fd, JSON.stringify({ pid: process.pid, startedAtMs: Date.now() }));
+    } finally {
+      closeSync(fd);
+    }
+  };
+
+  try {
+    tryCreate();
+  } catch (err) {
+    if (getErrnoCode(err) !== "EEXIST") throw err;
+    let alive = false;
+    try {
+      const existing = JSON.parse(readFileSync(lockFile, "utf8")) as { pid?: number };
+      if (existing.pid) {
+        process.kill(existing.pid, 0);
+        alive = true;
+      }
+    } catch {
+      alive = false;
+    }
+    if (alive) {
+      throw new Error(
+        `Refusing offline mode: another offline process already holds exclusive lock (${lockFile}).`
+      );
+    }
+    try {
+      unlinkSync(lockFile);
+    } catch {
+      // ignore
+    }
+    tryCreate();
+  }
+
+  const release = () => {
+    try {
+      const current = JSON.parse(readFileSync(lockFile, "utf8")) as { pid?: number };
+      if (current.pid === process.pid) {
+        unlinkSync(lockFile);
+      }
+    } catch {
+      // ignore
+    }
+  };
+  process.once("exit", release);
+  return release;
+}
+
+export function isOfflineLockActive(vaultPath: string): boolean {
+  const lockFile = `${vaultPath}.offline.lock`;
+  try {
+    const existing = JSON.parse(readFileSync(lockFile, "utf8")) as { pid?: number };
+    if (!existing.pid) return false;
+    process.kill(existing.pid, 0);
+    return true;
+  } catch {
+    return false;
   }
 }

@@ -101,7 +101,7 @@ export async function executeHttpProxy(
       requestedProvider: executionMode,
       effectiveProvider: executionMode,
       attestationIdentity: req.attestationIdentity,
-      phase: statusCode >= 500 ? "FAILED" : "DENIED",
+      phase: statusCode === 504 ? "UNKNOWN" : statusCode >= 500 ? "FAILED" : "DENIED",
       intentSeq,
       actor: authenticatedActor,
       callerMetadata,
@@ -257,6 +257,30 @@ export async function executeHttpProxy(
 
   // Remote TEE execution path: secret is NOT unsealed locally when remoteExecutor handles it
   if (req.remoteExecutor && !req.dryRun && !req.sandboxResponder) {
+    await ledger.append({
+      executionMode,
+      requestedProvider: executionMode,
+      effectiveProvider: executionMode,
+      attestationIdentity: req.attestationIdentity,
+      phase: "REQUEST_STARTED",
+      intentSeq: intentEntry.seq,
+      actor: authenticatedActor,
+      callerMetadata,
+      credentialId: record.id,
+      credentialName: record.name,
+      placeholder: record.placeholder,
+      method: req.method,
+      targetUrl: req.url,
+      egressHost: evaluation.host,
+      verdict: "ALLOWED",
+      policySummary,
+      requestPayloadForDigest: {
+        method: req.method,
+        url: req.url,
+        headers: plannerHeaders,
+      },
+    });
+
     let statusCode = 200;
     let rawResponseBody = "";
     try {
@@ -354,11 +378,35 @@ export async function executeHttpProxy(
           host: evaluation.host,
           path: evaluation.path,
         },
-        req.url
+        req.url,
+        intentEntry.seq
       );
     }
     currentPinnedAddress = dnsCheck.pinnedAddress;
   }
+
+  await ledger.append({
+    executionMode,
+    requestedProvider: executionMode,
+    effectiveProvider: executionMode,
+    phase: "REQUEST_STARTED",
+    intentSeq: intentEntry.seq,
+    actor: authenticatedActor,
+    callerMetadata,
+    credentialId: record.id,
+    credentialName: record.name,
+    placeholder: record.placeholder,
+    method: req.method,
+    targetUrl: req.url,
+    egressHost: evaluation.host,
+    verdict: "ALLOWED",
+    policySummary,
+    requestPayloadForDigest: {
+      method: req.method,
+      url: req.url,
+      headers: plannerHeaders,
+    },
+  });
 
   // Allowed: unseal AES-GCM inside the local proxy execution path ONLY
   let plaintextSecret: string;
@@ -637,10 +685,19 @@ export async function executeHttpProxy(
       }
     }
   } catch (err) {
-    statusCode = 502;
-    rawResponseBody = JSON.stringify({
-      error: err instanceof Error ? err.message : "Upstream network error",
-    });
+    return recordDenied(
+      502,
+      {
+        allowed: false,
+        ruleMatched: "UPSTREAM_NETWORK_ERROR",
+        reason: err instanceof Error ? err.message : "Upstream network error",
+        method: evaluation.method,
+        host: evaluation.host,
+        path: evaluation.path,
+      },
+      req.url,
+      intentEntry.seq
+    );
   }
 
   const sanitizedBody = scrubResponseForAgent(rawResponseBody, [plaintextSecret]);

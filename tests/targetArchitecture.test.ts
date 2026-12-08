@@ -468,23 +468,157 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
     // AR-P1-04: Remote delegation loop detection
     await expect(
       remote.execute({
-        requestId: "req-loop",
-        credential: {
-          credentialId: "cred_rem",
-          placeholder: "{{vault.rem}}",
-          headerName: "Authorization",
-          headerPrefix: "Bearer ",
-        },
-        method: "GET",
-        url: "https://api.github.com/user",
-        delegation: {
           requestId: "req-loop",
-          originAuthorityId: "auth-a",
-          authorityChain: ["auth-a"],
-          hopCount: 1,
-          maxHops: 3,
+          credential: {
+            credentialId: "cred_rem",
+            placeholder: "{{vault.rem}}",
+            headerName: "Authorization",
+            headerPrefix: "Bearer ",
+          },
+          method: "GET",
+          url: "https://api.github.com/user",
+          delegation: {
+            requestId: "req-loop",
+            originAuthorityId: "auth-a",
+            authorityChain: ["auth-a"],
+            hopCount: 1,
+            maxHops: 3,
+          },
+        })
+      ).rejects.toThrow(/Delegation loop detected/i);
+  });
+
+  it("AR-P0-02, AR-P0-04, AR-P0-05, AR-P0-07..09: live vaultd ProfileRouter routing, ClientResponseMeta, REQUEST_STARTED/UNKNOWN recovery, and exclusive offline lock", async () => {
+    const { createDefaultProfileRouter } = await import("../packages/vaultd/src/bootstrap/daemonMain");
+    const { acquireExclusiveOfflineLock, isOfflineLockActive } = await import(
+      "../packages/vaultd/src/infrastructure/fileStore"
+    );
+    const { AuditLedger } = await import("../packages/vaultd/src/domain/auditLedger");
+
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "keychain" });
+    const localCred = await vault.addSecret({
+      name: "Local Bound",
+      service: "github",
+      secretValue: "demo_local_spi_secret",
+      profileId: "local-vault",
+    });
+    const t3Cred = await vault.addSecret({
+      name: "T3 Bound",
+      service: "llm",
+      secretValue: "demo_t3_spi_secret",
+      profileId: "t3-cloud",
+    });
+
+    const registry = new VaultBackendRegistry(createMemoryStore());
+    const profileRouter = createDefaultProfileRouter(vault, registry);
+    const handler = createIsolatedDaemonHandler({
+      vault,
+      registry,
+      profileRouter,
+      authorityId: "auth-live-test",
+      adminToken: "adm_live",
+      agentToken: "agt_live",
+    });
+
+    const server = http.createServer((req, res) => void handler(req, res));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // AR-P0-02 & AR-P0-05: ClientResponseMeta + authoritativeState
+      const healthRes = (await (
+        await fetch(`${baseUrl}/v1/health`, {
+          headers: { Authorization: "Bearer adm_live" },
+        })
+      ).json()) as {
+        requestId: string;
+        authorityId: string;
+        sessionId: string;
+        authoritativeState: { locked: boolean };
+      };
+      expect(healthRes.requestId).toBeTruthy();
+      expect(healthRes.authorityId).toBe("auth-live-test");
+      expect(healthRes.sessionId).toContain("admin:");
+      expect(healthRes.authoritativeState.locked).toBe(false);
+
+      // AR-P0-07 & AR-P0-08: Local-bound credential executes via ProfileRouter -> LocalProfileProvider
+      const execLocal = (await (
+        await fetch(`${baseUrl}/v1/proxy/execute`, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer agt_live",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            credentialId: localCred.id,
+            method: "GET",
+            url: "https://api.github.com/repos/a/b/issues",
+            dryRun: true,
+          }),
+        })
+      ).json()) as { allowed: boolean; evidence: { effectiveProfileId: string } };
+      expect(execLocal.allowed).toBe(true);
+      expect(execLocal.evidence.effectiveProfileId).toBe("local-vault");
+
+      // AR-P0-08: T3-bound credential fails closed (503 PROFILE_NOT_ATTESTED), never falls back to Local
+      const t3Resp = await fetch(`${baseUrl}/v1/proxy/execute`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer agt_live",
+          "Content-Type": "application/json",
         },
-      })
-    ).rejects.toThrow(/Delegation loop detected/i);
+        body: JSON.stringify({
+          credentialId: t3Cred.id,
+          method: "GET",
+          url: "https://api.openai.com/v1/models",
+          dryRun: true,
+        }),
+      });
+      expect(t3Resp.status).toBe(503);
+      const t3Err = (await t3Resp.json()) as { code: string };
+      expect(t3Err.code).toBe("PROFILE_NOT_ATTESTED");
+
+      // AR-P0-09: REQUEST_STARTED emitted + dangling intent recovery produces UNKNOWN
+      const danglingLedger = new AuditLedger(createMemoryStore());
+      await danglingLedger.append({
+        executionMode: "local-vault",
+        actor: "agent:crash",
+        credentialId: localCred.id,
+        credentialName: "Crashed",
+        placeholder: "{{vault.crashed}}",
+        method: "GET",
+        targetUrl: "https://api.github.com/user",
+        egressHost: "api.github.com",
+        verdict: "ALLOWED",
+        phase: "REQUEST_INTENT",
+        policySummary: "read-only",
+        requestPayloadForDigest: { crashed: true },
+      });
+      const recovered = await danglingLedger.recoverDanglingIntents();
+      expect(recovered).toHaveLength(1);
+      expect(recovered[0].phase).toBe("UNKNOWN");
+      expect(recovered[0].intentSeq).toBe(1);
+      expect((await danglingLedger.verifyChain()).valid).toBe(true);
+
+      // AR-P0-04: Exclusive offline lock blocks second concurrent offline process
+      const dir = mkdtempSync(join(tmpdir(), "akv-offline-lock-"));
+      const vaultFile = join(dir, "vault.json");
+      const release = acquireExclusiveOfflineLock(vaultFile);
+      try {
+        expect(isOfflineLockActive(vaultFile)).toBe(true);
+        expect(() => acquireExclusiveOfflineLock(vaultFile)).toThrow(/exclusive lock/i);
+      } finally {
+        release();
+        expect(isOfflineLockActive(vaultFile)).toBe(false);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } finally {
+      server.close();
+    }
   });
 });

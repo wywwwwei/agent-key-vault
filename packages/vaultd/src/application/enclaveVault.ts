@@ -300,6 +300,27 @@ export class EnclaveVault {
     });
   }
 
+  async getCredentialExecutionDescriptor(
+    credentialId: string
+  ): Promise<Pick<SealedSecretRecord, "id" | "placeholder" | "headerName" | "headerPrefix" | "credentialBinding">> {
+    this.lifecycle.requireUnlockedDek();
+    const envelope = await this.lifecycle.readEnvelopeRequired();
+    const record = envelope.secrets.find((r) => r.id === credentialId);
+    if (!record) {
+      throw new Error(`Credential missing or revoked: ${credentialId}`);
+    }
+    return {
+      id: record.id,
+      placeholder: record.placeholder,
+      headerName: record.headerName,
+      headerPrefix: record.headerPrefix,
+      credentialBinding: record.credentialBinding ?? {
+        profileId: "local-vault",
+        boundAtMs: record.createdAtMs,
+      },
+    };
+  }
+
   async executeWithEnclaveProxy(req: EnclaveHttpRequest): Promise<EnclaveHttpResponse> {
     const dekKey = this.lifecycle.requireUnlockedDek();
     const envelope = await this.lifecycle.readEnvelopeRequired();

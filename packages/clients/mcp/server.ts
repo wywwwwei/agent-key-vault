@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { FileKeyValueStore, getDefaultVaultFilePath } from "../../vaultd/src/infrastructure/fileStore";
+import { acquireExclusiveOfflineLock, FileKeyValueStore, getDefaultVaultFilePath } from "../../vaultd/src/infrastructure/fileStore";
 import { createNodeKeychainProvider } from "../../vaultd/src/infrastructure/nodeKeychain";
 import { createNodeDnsResolver, createNodePinnedFetch } from "../../vaultd/src/infrastructure/nodeNetworkTransport";
 import { PersistentRateLimitStore } from "../../vaultd/src/domain/policyEngine";
@@ -75,6 +75,7 @@ async function main() {
       process.exit(1);
     }
   } else if (process.env.AGENT_VAULT_OFFLINE === "1") {
+    acquireExclusiveOfflineLock(vaultPath);
     const backend = registry.getBackend();
     try {
       const lockStatus = await backend.getLockStatus();
