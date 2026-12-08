@@ -1,8 +1,9 @@
 node_modules
 dist
-dist-extension
 dist-mcp
 dist-cli
 dist-daemon
 .DS_Store
 *.log
+sbom.cdx.json
+SHA256SUMS.txt

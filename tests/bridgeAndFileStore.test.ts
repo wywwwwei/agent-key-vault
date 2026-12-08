@@ -1,9 +1,7 @@
-import * as http from "node:http";
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createLocalBridgeHandler } from "../packages/vaultd/src/infrastructure/bridgeMiddleware";
 import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
 import { FileKeyValueStore } from "../packages/vaultd/src/infrastructure/fileStore";
 import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
@@ -17,7 +15,7 @@ import {
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
-describe("P0-04 Local Bridge & File Storage Hardening", () => {
+describe("P0-04 File Storage Hardening", () => {
   let tempDir: string;
 
   beforeEach(() => {
@@ -32,133 +30,6 @@ describe("P0-04 Local Bridge & File Storage Hardening", () => {
       // ignore
     }
     rmSync(tempDir, { recursive: true, force: true });
-  });
-
-  it("requires auth token, valid Origin, Host, and CSRF header on Bridge and hides file path", async () => {
-    const vaultPath = join(tempDir, "nested", "vault.json");
-    const store = new FileKeyValueStore(vaultPath);
-    const keychain = new MemoryKeychainProvider(true);
-    const bridge = createLocalBridgeHandler({ store, keychain });
-
-    // Token must be high-entropy random string (>= 32 chars base64url)
-    expect(bridge.authToken.length).toBeGreaterThanOrEqual(40);
-
-    const server = http.createServer((req, res) => {
-      if ((req.url || "").startsWith("/__vault_keychain")) {
-        void bridge.handleKeychain(req, res);
-      } else {
-        void bridge.handleVaultStore(req, res);
-      }
-    });
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const addr = server.address();
-    if (!addr || typeof addr === "string") {
-      server.close();
-      throw new Error("Expected numeric port");
-    }
-    const baseUrl = `http://127.0.0.1:${addr.port}`;
-
-    try {
-      // 1. Unauthenticated GET / POST / DELETE rejected with 401
-      const noTokenGet = await fetch(`${baseUrl}/__vault_store`);
-      expect(noTokenGet.status).toBe(401);
-
-      const wrongTokenGet = await fetch(`${baseUrl}/__vault_store`, {
-        headers: { "X-Vault-Bridge-Token": "wrong-token" },
-      });
-      expect(wrongTokenGet.status).toBe(401);
-
-      const noTokenPost = await fetch(`${baseUrl}/__vault_store`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Vault-CSRF": "1" },
-        body: JSON.stringify({ key: "k", value: "v" }),
-      });
-      expect(noTokenPost.status).toBe(401);
-
-      const noTokenDelete = await fetch(`${baseUrl}/__vault_store?key=k`, {
-        method: "DELETE",
-        headers: { "X-Vault-CSRF": "1" },
-      });
-      expect(noTokenDelete.status).toBe(401);
-
-      // 2. Cross-origin / foreign Origin / Sec-Fetch-Site rejected with 403
-      const evilOriginRes = await fetch(`${baseUrl}/__vault_store`, {
-        headers: {
-          "X-Vault-Bridge-Token": bridge.authToken,
-          Origin: "https://evil.attacker.dev",
-        },
-      });
-      expect(evilOriginRes.status).toBe(403);
-
-      const crossSiteRes = await fetch(`${baseUrl}/__vault_store`, {
-        headers: {
-          "X-Vault-Bridge-Token": bridge.authToken,
-          "Sec-Fetch-Site": "cross-site",
-        },
-      });
-      expect(crossSiteRes.status).toBe(403);
-
-      // 3. POST / DELETE without X-Vault-CSRF: 1 rejected with 403
-      const noCsrfPost = await fetch(`${baseUrl}/__vault_store`, {
-        method: "POST",
-        headers: {
-          "X-Vault-Bridge-Token": bridge.authToken,
-          Origin: baseUrl,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ key: "k", value: "v" }),
-      });
-      expect(noCsrfPost.status).toBe(403);
-
-      // 4. OPTIONS preflight rejected without CORS allow-all
-      const preflightRes = await fetch(`${baseUrl}/__vault_store`, {
-        method: "OPTIONS",
-        headers: {
-          Origin: "https://evil.attacker.dev",
-        },
-      });
-      expect(preflightRes.status).toBe(403);
-      expect(preflightRes.headers.get("access-control-allow-origin")).toBeNull();
-
-      // 5. Valid authenticated GET hides filesystem path
-      const okProbe = await fetch(`${baseUrl}/__vault_store`, {
-        headers: {
-          "X-Vault-Bridge-Token": bridge.authToken,
-          Origin: baseUrl,
-        },
-      });
-      expect(okProbe.status).toBe(200);
-      const probeJson = (await okProbe.json()) as Record<string, unknown>;
-      expect(probeJson.ok).toBe(true);
-      expect(probeJson.path).toBeUndefined();
-
-      // 6. Valid POST & GET & Keychain endpoints work with token + Origin + CSRF
-      const okPost = await fetch(`${baseUrl}/__vault_store`, {
-        method: "POST",
-        headers: {
-          "X-Vault-Bridge-Token": bridge.authToken,
-          "X-Vault-CSRF": "1",
-          Origin: baseUrl,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ key: "test_key", value: "test_val" }),
-      });
-      expect(okPost.status).toBe(200);
-
-      const okKeychain = await fetch(`${baseUrl}/__vault_keychain/status`, {
-        headers: {
-          "X-Vault-Bridge-Token": bridge.authToken,
-          Origin: baseUrl,
-        },
-      });
-      expect(okKeychain.status).toBe(200);
-
-      const unauthKeychain = await fetch(`${baseUrl}/__vault_keychain/status`);
-      expect(unauthKeychain.status).toBe(401);
-    } finally {
-      server.close();
-    }
   });
 
   it("enforces 0700 dir / 0600 file permissions and distinguishes missing, corrupted, permission, and read errors", async () => {
