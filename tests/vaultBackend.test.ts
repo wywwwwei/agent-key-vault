@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FileKeyValueStore } from "../src/core/fileStore";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
-import { createMemoryStore } from "../src/core/storage";
+import { FileKeyValueStore } from "../packages/vaultd/src/infrastructure/fileStore";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
 import {
   T3CloudEnclaveBackend,
   VaultBackendRegistry,
-} from "../src/core/vaultBackend";
+} from "../packages/vaultd/src/profiles/vaultBackend";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 

@@ -1,10 +1,10 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { EnclaveVault } from "../src/core/enclaveVault";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
-import { clearRateLimitWindow, defaultPolicyForService, evaluatePolicy } from "../src/core/policyEngine";
-import { createMemoryStore } from "../src/core/storage";
-import { scrubResponseForAgent } from "../src/core/t3nAdapter";
-import { CredentialPolicy } from "../src/core/types";
+import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { clearRateLimitWindow, defaultPolicyForService, evaluatePolicy } from "../packages/vaultd/src/domain/policyEngine";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
+import { scrubResponseForAgent } from "../packages/vaultd/src/profiles/t3nAdapter";
+import { CredentialPolicy } from "../packages/vaultd/src/domain/types";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 

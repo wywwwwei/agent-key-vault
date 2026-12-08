@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AuditLedger, GENESIS_HASH } from "../src/core/auditLedger";
-import { createMemoryStore } from "../src/core/storage";
+import { AuditLedger, GENESIS_HASH } from "../packages/vaultd/src/domain/auditLedger";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
 
 describe("AuditLedger", () => {
   it("appends hash-chained ECDSA-signed entries and verifies integrity", async () => {

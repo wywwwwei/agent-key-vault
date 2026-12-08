@@ -18,7 +18,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      "@": resolve(__dirname, "src"),
+      "@": resolve(__dirname, "packages/clients/web"),
       "@agent-key-vault/client-vaultd-api": resolve(__dirname, "packages/client-vaultd-api/src/v1/index.ts"),
       "@agent-key-vault/profile-spi": resolve(__dirname, "packages/profile-spi/src/v1/index.ts"),
     },

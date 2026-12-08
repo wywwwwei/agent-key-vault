@@ -1,3 +1,4 @@
-export { EnclaveVault } from "../../../../src/core/enclaveVault";
-export { VaultLifecycleManager } from "../../../../src/core/vaultLifecycle";
-export { executeHttpProxy } from "../../../../src/core/httpProxyExecutor";
+export { EnclaveVault } from "./enclaveVault";
+export { VaultLifecycleManager } from "./vaultLifecycle";
+export { executeHttpProxy } from "./httpProxyExecutor";
+export { assertT3ProviderReady } from "./executionProvider";

@@ -1,13 +1,13 @@
 import * as http from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { EnclaveVault } from "../src/core/enclaveVault";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
-import { clearRateLimitWindow } from "../src/core/policyEngine";
-import { RemoteIsolatedProxyBackend } from "../src/core/remoteProxyBackend";
-import { createMemoryStore } from "../src/core/storage";
-import { VaultBackendRegistry } from "../src/core/vaultBackend";
-import { createIsolatedDaemonHandler } from "../src/daemon/server";
-import { handleMcpMessage } from "../src/mcp/handler";
+import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { clearRateLimitWindow } from "../packages/vaultd/src/domain/policyEngine";
+import { RemoteIsolatedProxyBackend } from "../packages/clients/shared/remoteProxyBackend";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
+import { VaultBackendRegistry } from "../packages/vaultd/src/profiles/vaultBackend";
+import { createIsolatedDaemonHandler } from "../packages/vaultd/src/api/server";
+import { handleMcpMessage } from "../packages/clients/mcp/handler";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 

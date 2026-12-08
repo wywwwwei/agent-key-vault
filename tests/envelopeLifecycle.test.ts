@@ -2,21 +2,21 @@ import { describe, expect, it } from "vitest";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EnclaveVault } from "../src/core/enclaveVault";
-import { FileKeyValueStore } from "../src/core/fileStore";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
+import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
+import { FileKeyValueStore } from "../packages/vaultd/src/infrastructure/fileStore";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
 import {
   LinuxSecretServiceStub,
   WindowsCredentialManagerStub,
-} from "../src/core/nodeKeychain";
-import { createMemoryStore } from "../src/core/storage";
+} from "../packages/vaultd/src/infrastructure/nodeKeychain";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
 import {
   InvalidMasterPasswordError,
   VaultAlreadyInitializedError,
   VaultCorruptedError,
   VaultEnvelopeV2,
   VaultLockedError,
-} from "../src/core/types";
+} from "../packages/vaultd/src/domain/types";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 const FAST_SCRYPT = { N: 1024, r: 8, p: 1, dkLen: 32 };

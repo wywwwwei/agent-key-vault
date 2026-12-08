@@ -1,9 +1,9 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
-import { clearRateLimitWindow } from "../src/core/policyEngine";
-import { createMemoryStore } from "../src/core/storage";
-import { LocalVaultBackend } from "../src/core/vaultBackend";
-import { handleMcpMessage } from "../src/mcp/handler";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { clearRateLimitWindow } from "../packages/vaultd/src/domain/policyEngine";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
+import { LocalVaultBackend } from "../packages/vaultd/src/profiles/vaultBackend";
+import { handleMcpMessage } from "../packages/clients/mcp/handler";
 
 describe("MCP Server JSON-RPC Handler", () => {
   beforeEach(() => {

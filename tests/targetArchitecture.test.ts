@@ -3,22 +3,22 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { EnclaveVault } from "../src/core/enclaveVault";
-import { ProviderUnavailableError } from "../src/core/executionProvider";
-import { FileKeyValueStore } from "../src/core/fileStore";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
-import { clearRateLimitWindow, PersistentRateLimitStore } from "../src/core/policyEngine";
+import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
+import { ProviderUnavailableError } from "../packages/vaultd/src/application/executionProvider";
+import { FileKeyValueStore } from "../packages/vaultd/src/infrastructure/fileStore";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { clearRateLimitWindow, PersistentRateLimitStore } from "../packages/vaultd/src/domain/policyEngine";
 import {
   probeRemoteIsolatedProxy,
   RemoteIsolatedProxyBackend,
-} from "../src/core/remoteProxyBackend";
-import { createMemoryStore } from "../src/core/storage";
-import { VaultCorruptedError } from "../src/core/types";
-import { T3CloudEnclaveBackend, VaultBackendRegistry } from "../src/core/vaultBackend";
+} from "../packages/clients/shared/remoteProxyBackend";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
+import { VaultCorruptedError } from "../packages/vaultd/src/domain/types";
+import { T3CloudEnclaveBackend, VaultBackendRegistry } from "../packages/vaultd/src/profiles/vaultBackend";
 import {
   createIsolatedDaemonHandler,
   resolveDaemonServerTransport,
-} from "../src/daemon/server";
+} from "../packages/vaultd/src/api/server";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
@@ -350,7 +350,7 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
   });
 
   it("AR-P0-01: serializes 60 concurrent AuditLedger appends with unique seq and valid hash chain", async () => {
-    const { AuditLedger } = await import("../src/core/auditLedger");
+    const { AuditLedger } = await import("../packages/vaultd/src/domain/auditLedger");
     const ledger = new AuditLedger(createMemoryStore());
     await Promise.all(
       Array.from({ length: 60 }, (_, idx) =>
@@ -383,7 +383,7 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
     const { LocalProfileProvider } = await import("../packages/profiles/local/src/index");
     const { RemoteVaultdProfileProvider } = await import("../packages/profiles/remote-vaultd/src/index");
     const { T3ProfileProvider } = await import("../packages/profiles/t3/src/index");
-    const { ProfileRouter } = await import("../src/core/profileRouter");
+    const { ProfileRouter } = await import("../packages/vaultd/src/profiles/profileRouter");
 
     const local = new LocalProfileProvider({
       isUnlocked: () => true,

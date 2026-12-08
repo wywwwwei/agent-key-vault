@@ -26,5 +26,5 @@
       "@agent-key-vault/profile-t3": ["./packages/profiles/t3/src/index.ts"]
     }
   },
-  "include": ["src", "tests", "packages"]
+  "include": ["packages", "tests"]
 }

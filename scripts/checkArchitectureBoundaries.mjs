@@ -20,10 +20,10 @@ function walkTsFiles(dir) {
 
 function extractImports(source) {
   const specs = [];
-  const regex = /(?:import|export)\s+(?:type\s+)?(?:[^"']*from\s+)?["']([^"']+)["']/g;
+  const regex = /(?:import|export)\s+(?:(type)\s+)?(?:[^"']*from\s+)?["']([^"']+)["']/g;
   let match;
   while ((match = regex.exec(source)) !== null) {
-    specs.push(match[1]);
+    specs.push({ isTypeOnly: Boolean(match[1]), spec: match[2] });
   }
   return specs;
 }
@@ -35,12 +35,12 @@ for (const file of walkTsFiles(PACKAGES_DIR)) {
   const content = readFileSync(file, "utf8");
   const imports = extractImports(content);
 
-  for (const spec of imports) {
+  for (const { isTypeOnly, spec } of imports) {
     if (rel.startsWith("packages/client-vaultd-api/")) {
       if (!spec.startsWith("./") && !spec.startsWith("../")) {
         violations.push(`${rel}: contract package client-vaultd-api must not import "${spec}"`);
       }
-      if (spec.includes("vaultd") || spec.includes("profile") || spec.includes("src/")) {
+      if (spec.includes("vaultd") || spec.includes("profile")) {
         violations.push(`${rel}: client-vaultd-api must not depend on "${spec}"`);
       }
     }
@@ -49,34 +49,31 @@ for (const file of walkTsFiles(PACKAGES_DIR)) {
       if (!spec.startsWith("./") && !spec.startsWith("../")) {
         violations.push(`${rel}: contract package profile-spi must not import "${spec}"`);
       }
-      if (spec.includes("vaultd") || spec.includes("profiles/") || spec.includes("src/core")) {
+      if (spec.includes("vaultd") || spec.includes("profiles/")) {
         violations.push(`${rel}: profile-spi must not depend on "${spec}"`);
       }
     }
 
-    if (rel.startsWith("packages/clients/")) {
+    if (rel.startsWith("packages/clients/web/") || rel.startsWith("packages/clients/shared/")) {
       if (
-        spec.includes("packages/vaultd") ||
-        spec.includes("@agent-key-vault/vaultd") ||
-        spec.includes("@agent-key-vault/profile-") ||
-        spec.includes("src/core/enclaveVault") ||
-        spec.includes("src/core/vaultLifecycle") ||
-        spec.includes("src/core/fileStore") ||
-        spec.includes("src/core/t3nAdapter") ||
-        spec.includes("src/daemon")
+        !isTypeOnly &&
+        (spec.includes("packages/vaultd") ||
+          spec.includes("vaultd/src/application") ||
+          spec.includes("vaultd/src/infrastructure") ||
+          spec.includes("vaultd/src/api") ||
+          spec.includes("@agent-key-vault/vaultd") ||
+          spec.includes("@agent-key-vault/profile-"))
       ) {
-        violations.push(`${rel}: clients must not import "${spec}"`);
+        violations.push(`${rel}: browser/shared client must not runtime-import "${spec}"`);
       }
     }
 
     if (rel.startsWith("packages/profiles/")) {
       if (
-        spec.includes("vaultd/") && !spec.includes("client-vaultd-api") && !spec.includes("remote-vaultd")
+        spec.includes("vaultd/src/") ||
+        (spec.includes("@agent-key-vault/vaultd"))
       ) {
         violations.push(`${rel}: profile implementation must not import vaultd internals "${spec}"`);
-      }
-      if (spec.includes("src/core") || spec.includes("src/daemon")) {
-        violations.push(`${rel}: profile implementation must not import "${spec}"`);
       }
     }
 

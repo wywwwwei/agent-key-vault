@@ -1,12 +1,12 @@
 import * as http from "node:http";
 import { describe, expect, it, beforeEach } from "vitest";
-import { EnclaveVault } from "../src/core/enclaveVault";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
-import { createNodePinnedFetch } from "../src/core/nodeNetworkTransport";
-import { clearRateLimitWindow, evaluatePolicy } from "../src/core/policyEngine";
-import { createMemoryStore } from "../src/core/storage";
-import { checkHostnameSsrf, checkIpAddressSsrf, DnsResolver } from "../src/core/ssrfGuard";
-import { CredentialPolicy } from "../src/core/types";
+import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { createNodePinnedFetch } from "../packages/vaultd/src/infrastructure/nodeNetworkTransport";
+import { clearRateLimitWindow, evaluatePolicy } from "../packages/vaultd/src/domain/policyEngine";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
+import { checkHostnameSsrf, checkIpAddressSsrf, DnsResolver } from "../packages/vaultd/src/domain/ssrfGuard";
+import { CredentialPolicy } from "../packages/vaultd/src/domain/types";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 

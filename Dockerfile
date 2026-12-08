@@ -2,7 +2,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
-COPY tsconfig.json src ./
+COPY tsconfig.json packages ./packages/
 COPY vite.config.ts index.html ./
 RUN npm run build:daemon
 

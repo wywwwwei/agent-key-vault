@@ -3,17 +3,17 @@ import { chmodSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createLocalBridgeHandler } from "../src/core/bridgeMiddleware";
-import { EnclaveVault } from "../src/core/enclaveVault";
-import { FileKeyValueStore } from "../src/core/fileStore";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
-import { clearRateLimitWindow } from "../src/core/policyEngine";
+import { createLocalBridgeHandler } from "../packages/vaultd/src/infrastructure/bridgeMiddleware";
+import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
+import { FileKeyValueStore } from "../packages/vaultd/src/infrastructure/fileStore";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { clearRateLimitWindow } from "../packages/vaultd/src/domain/policyEngine";
 import {
   VaultCorruptedError,
   VaultFilePermissionError,
   VaultFileReadError,
   VaultVersionConflictError,
-} from "../src/core/types";
+} from "../packages/vaultd/src/domain/types";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 

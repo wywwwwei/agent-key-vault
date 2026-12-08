@@ -1,17 +1,17 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { AuditLedger } from "../src/core/auditLedger";
-import { EnclaveVault } from "../src/core/enclaveVault";
-import { MemoryKeychainProvider } from "../src/core/keychainTypes";
+import { AuditLedger } from "../packages/vaultd/src/domain/auditLedger";
+import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
 import {
   createNodeKeychainProvider,
   LinuxSecretServiceProvider,
   MacOsKeychainProvider,
   WindowsCredentialManagerProvider,
-} from "../src/core/nodeKeychain";
-import { clearRateLimitWindow, PersistentRateLimitStore } from "../src/core/policyEngine";
-import { createMemoryStore, KeyValueStore } from "../src/core/storage";
-import { VaultVersionConflictError } from "../src/core/types";
-import { T3CloudEnclaveBackend } from "../src/core/vaultBackend";
+} from "../packages/vaultd/src/infrastructure/nodeKeychain";
+import { clearRateLimitWindow, PersistentRateLimitStore } from "../packages/vaultd/src/domain/policyEngine";
+import { createMemoryStore, KeyValueStore } from "../packages/vaultd/src/infrastructure/storage";
+import { VaultVersionConflictError } from "../packages/vaultd/src/domain/types";
+import { T3CloudEnclaveBackend } from "../packages/vaultd/src/profiles/vaultBackend";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
@@ -160,7 +160,7 @@ describe("Architecture Optimizations & Platform Abstractions", () => {
         await backing.setItem("entries", JSON.stringify(list));
       },
       getSignerIdentity: async () => {
-        const { generateEnclaveSigningIdentity } = await import("../src/core/crypto");
+        const { generateEnclaveSigningIdentity } = await import("../packages/vaultd/src/domain/crypto");
         return generateEnclaveSigningIdentity();
       },
       clearEntries: async () => {

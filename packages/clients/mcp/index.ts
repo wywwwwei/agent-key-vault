@@ -1,1 +1,1 @@
-export { handleMcpMessage } from "../../../src/mcp/handler";
+export { handleMcpMessage } from "./handler";

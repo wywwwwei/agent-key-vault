@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 const ROOT = process.cwd();
-const SCAN_DIRS = ["src", "public", "contracts", "scripts"];
+const SCAN_DIRS = ["packages", "contracts", "scripts"];
 const SOURCE_EXTS = new Set([".ts", ".tsx", ".js", ".mjs", ".json", ".rs", ".wit", ".html"]);
 
 function walkFiles(dir) {
@@ -58,7 +58,7 @@ function runSecretScan() {
     console.error("Secret Scan FAILED:\n" + findings.join("\n"));
     process.exit(1);
   }
-  console.log("Secret Scan PASSED: 0 hardcoded secrets found across src/, public/, contracts/, scripts/.");
+  console.log("Secret Scan PASSED: 0 hardcoded secrets found across packages/, contracts/, scripts/.");
 }
 
 function runSastScan() {
@@ -73,7 +73,7 @@ function runSastScan() {
   ];
 
   const findings = [];
-  for (const file of walkFiles(join(ROOT, "src"))) {
+  for (const file of walkFiles(join(ROOT, "packages"))) {
     const rel = relative(ROOT, file);
     const content = readFileSync(file, "utf8");
     const lines = content.split("\n");
@@ -91,7 +91,7 @@ function runSastScan() {
     console.error("SAST Scan FAILED:\n" + findings.join("\n"));
     process.exit(1);
   }
-  console.log("SAST Scan PASSED: 0 dangerous patterns found in src/.");
+  console.log("SAST Scan PASSED: 0 dangerous patterns found in packages/.");
 }
 
 const args = new Set(process.argv.slice(2));
