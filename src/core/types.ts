@@ -107,6 +107,11 @@ export interface SealedSecretRecord {
   policy: CredentialPolicy;
   createdAtMs: number;
   updatedAtMs: number;
+  /** Persistent execution profile binding for per-credential routing (AR-P0-08) */
+  credentialBinding?: {
+    profileId: string;
+    boundAtMs: number;
+  };
   /** Whether this secret has been synced to Terminal 3 OrgData */
   syncedToT3n?: boolean;
   t3nSecretVersion?: number;

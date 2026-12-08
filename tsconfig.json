@@ -20,7 +20,10 @@
     "paths": {
       "@agent-key-vault/client-vaultd-api": ["./packages/client-vaultd-api/src/v1/index.ts"],
       "@agent-key-vault/profile-spi": ["./packages/profile-spi/src/v1/index.ts"],
-      "@agent-key-vault/profile-spi/testkit": ["./packages/profile-spi/src/testkit/contractSuite.ts"]
+      "@agent-key-vault/profile-spi/testkit": ["./packages/profile-spi/src/testkit/contractSuite.ts"],
+      "@agent-key-vault/profile-local": ["./packages/profiles/local/src/index.ts"],
+      "@agent-key-vault/profile-remote-vaultd": ["./packages/profiles/remote-vaultd/src/index.ts"],
+      "@agent-key-vault/profile-t3": ["./packages/profiles/t3/src/index.ts"]
     }
   },
   "include": ["src", "tests", "packages"]

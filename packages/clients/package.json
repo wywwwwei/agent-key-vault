@@ -1,0 +1,12 @@
+{
+  "name": "@agent-key-vault/clients",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./shared": "./shared/index.ts",
+    "./web": "./web/index.ts",
+    "./cli": "./cli/index.ts",
+    "./mcp": "./mcp/index.ts"
+  }
+}

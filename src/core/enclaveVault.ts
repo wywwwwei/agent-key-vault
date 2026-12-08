@@ -34,6 +34,7 @@ export interface AddSecretInput {
   headerName?: string;
   headerPrefix?: string;
   policy?: CredentialPolicy;
+  profileId?: string;
 }
 
 export interface RedactedSecretView {
@@ -48,6 +49,10 @@ export interface RedactedSecretView {
   policy: CredentialPolicy;
   createdAtMs: number;
   updatedAtMs: number;
+  credentialBinding?: {
+    profileId: string;
+    boundAtMs: number;
+  };
   syncedToT3n?: boolean;
 }
 
@@ -186,6 +191,10 @@ export class EnclaveVault {
       policy,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
+      credentialBinding: {
+        profileId: input.profileId?.trim() || "local-vault",
+        boundAtMs: nowMs,
+      },
       syncedToT3n,
     };
 

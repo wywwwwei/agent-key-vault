@@ -1,0 +1,14 @@
+{
+  "name": "@agent-key-vault/vaultd",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./bootstrap": "./src/bootstrap/index.ts",
+    "./api": "./src/api/index.ts",
+    "./application": "./src/application/index.ts",
+    "./domain": "./src/domain/index.ts",
+    "./profiles": "./src/profiles/index.ts",
+    "./infrastructure": "./src/infrastructure/index.ts"
+  }
+}

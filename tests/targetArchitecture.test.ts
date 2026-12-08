@@ -377,4 +377,114 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
     expect(verification.valid).toBe(true);
     expect(verification.checkedCount).toBe(60);
   });
+
+  it("AR-P0-06..08 & AR-P1-04: Profile SPI contract testkit, per-credential routing, fail-closed missing profile, and delegation loop protection", async () => {
+    const { runProfileContractTests } = await import("../packages/profile-spi/src/testkit/contractSuite");
+    const { LocalProfileProvider } = await import("../packages/profiles/local/src/index");
+    const { RemoteVaultdProfileProvider } = await import("../packages/profiles/remote-vaultd/src/index");
+    const { T3ProfileProvider } = await import("../packages/profiles/t3/src/index");
+    const { ProfileRouter } = await import("../src/core/profileRouter");
+
+    const local = new LocalProfileProvider({
+      isUnlocked: () => true,
+      executeLocal: async () => ({ status: 200, body: "local-ok" }),
+    });
+    const remote = new RemoteVaultdProfileProvider({
+      authorityId: "auth-a",
+      baseUrl: "http://127.0.0.1:8787",
+      token: "agt_1",
+    });
+    const t3 = new T3ProfileProvider({
+      isConnected: () => false,
+      isAttested: () => false,
+      getAttestationIdentity: () => undefined,
+      executeRemoteTee: async () => ({ status: 200, body: "tee-ok" }),
+    });
+
+    for (const p of [local, remote, t3]) {
+      const report = await runProfileContractTests(p);
+      expect(report.passed).toBe(true);
+    }
+
+    const router = new ProfileRouter();
+    router.register(local);
+    router.register(t3);
+
+    // Changing defaultProfileId does NOT alter existing credential binding
+    router.setDefaultProfileId("t3-cloud");
+    const existingCred = {
+      id: "cred_existing",
+      credentialBinding: { profileId: "local-vault", boundAtMs: Date.now() },
+    };
+    const res = await router.executeForCredential(existingCred, {
+      requestId: "req-1",
+      credential: {
+        credentialId: existingCred.id,
+        placeholder: "{{vault.gh}}",
+        headerName: "Authorization",
+        headerPrefix: "Bearer ",
+      },
+      method: "GET",
+      url: "https://api.github.com/user",
+    });
+    expect(res.evidence.effectiveProfileId).toBe("local-vault");
+
+    // Bound T3 profile fails closed when unattested (never falls back to Local)
+    await expect(
+      router.executeForCredential(
+        { id: "cred_t3", credentialBinding: { profileId: "t3-cloud", boundAtMs: Date.now() } },
+        {
+          requestId: "req-2",
+          credential: {
+            credentialId: "cred_t3",
+            placeholder: "{{vault.t3}}",
+            headerName: "Authorization",
+            headerPrefix: "Bearer ",
+          },
+          method: "GET",
+          url: "https://api.openai.com/v1/models",
+        }
+      )
+    ).rejects.toThrow(/not connected & attested/i);
+
+    // Unregistered bound profile fails closed with PROFILE_UNAVAILABLE
+    await expect(
+      router.executeForCredential(
+        { id: "cred_missing", credentialBinding: { profileId: "nonexistent", boundAtMs: Date.now() } },
+        {
+          requestId: "req-3",
+          credential: {
+            credentialId: "cred_missing",
+            placeholder: "{{vault.x}}",
+            headerName: "Authorization",
+            headerPrefix: "Bearer ",
+          },
+          method: "GET",
+          url: "https://api.github.com/user",
+        }
+      )
+    ).rejects.toThrow(/refusing fallback/i);
+
+    // AR-P1-04: Remote delegation loop detection
+    await expect(
+      remote.execute({
+        requestId: "req-loop",
+        credential: {
+          credentialId: "cred_rem",
+          placeholder: "{{vault.rem}}",
+          headerName: "Authorization",
+          headerPrefix: "Bearer ",
+        },
+        method: "GET",
+        url: "https://api.github.com/user",
+        delegation: {
+          requestId: "req-loop",
+          originAuthorityId: "auth-a",
+          authorityChain: ["auth-a"],
+          hopCount: 1,
+          maxHops: 3,
+        },
+      })
+    ).rejects.toThrow(/Delegation loop detected/i);
+  });
 });
