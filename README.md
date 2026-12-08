@@ -20,7 +20,7 @@ AI Agents need to call third-party APIs and internal services—but placing raw 
    - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, stored in `~/.agent-key-vault/vault.json` (managed by `vaultd` / CLI / MCP). *Not a hardware TEE.*
    - **`remote-isolated-proxy` (Self-Hosted Isolated Proxy)**: Standalone HTTP/HTTPS/Docker daemon (`dist/daemon/server.mjs`) running on loopback or a separate container, LAN host, or cloud server (e.g. Aliyun ECS) with Admin/Agent role-separated Bearer tokens—serving the Thin Web Control Plane and isolating keys/DEK from the local Agent's OS user.
    - **`t3-remote-unattested` / `t3-hardware-tee` (Terminal 3 via lazy-loaded `@terminal3/t3n-sdk`)**: Connects to a Terminal 3 node (`testnet` / `sandbox` / `production`). Labeled as **TEE** (`t3-hardware-tee`) **only** when a pinned `TrustAnchor` is present and hardware attestation verification (`verifyDkgAttestation` / attested `T3nClient.handshake()`) succeeds; otherwise labeled `T3 Remote (Unattested)`.
-4. **Hash-Chained & Signed Audit Log (`vault.json.audit.json`)**: Every vault change, allowed request, and policy denial is appended to a separated **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256** (with two-phase `REQUEST_INTENT` + `COMPLETED`/`FAILED`/`DENIED` logging). Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when verified against an externally stored head hash or attested remote TEE signer).
+4. **Hash-Chained & Signed Audit Log (`vault.json.audit.json`)**: Every vault change, allowed request, and policy denial is appended to a separated **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256** (with full state-machine logging: `REQUEST_INTENT` → `REQUEST_STARTED` → `COMPLETED` / `FAILED` / `DENIED` / `UNKNOWN`, plus startup dangling-intent recovery). Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when verified against an externally stored head hash or attested remote TEE signer).
 
 ---
 
@@ -45,6 +45,20 @@ For the full threat analysis, see **[docs/SECURITY_MODEL.md](./docs/SECURITY_MOD
 ---
 
 ## Architecture & Flow
+
+### 5-Module Engineering Structure (3 Runtime Modules + 2 Contract Boundaries)
+
+```mermaid
+flowchart LR
+    Clients["packages/clients<br/>(Web / CLI / MCP / Shared)"] -->|"depends on"| ClientAPI["packages/client-vaultd-api<br/>(v1 DTO / Errors / Scopes / Transport)"]
+    Vaultd["packages/vaultd<br/>(Single Authoritative Daemon)"] -->|"implements"| ClientAPI
+    Vaultd -->|"routes via"| SPI["packages/profile-spi<br/>(v1 SPI + Contract Testkit)"]
+    Profiles["packages/profiles/*<br/>(local / remote-vaultd / t3 / template)"] -->|"implements"| SPI
+    Remote["profiles/remote-vaultd"] -->|"delegates via"| ClientAPI
+    Vaultd -. "only vaultd/bootstrap wires concrete profiles" .-> Profiles
+```
+
+### Request & Data Flow
 
 ```mermaid
 flowchart LR
@@ -147,7 +161,7 @@ Click the daemon status button in the top-right header to switch between your lo
 ## Testing & Building
 
 ```bash
-# Run all unit & integration tests (Policy Engine, SSRF/Redirect, Bridge/FileStore, Envelope, Security Regression)
+# Run all unit & integration tests (Policy Engine, SSRF/Redirect, FileStore, Envelope, Profile SPI, Security Regression)
 npm test
 
 # Run security regression checks (typecheck + architecture boundary check + tests + secret scan + SAST)
@@ -156,7 +170,7 @@ npm run security:check
 # Run production dependency vulnerability audit (Fail Closed on Critical)
 npm run audit:prod
 
-# Build Web Control Plane (dist/), MCP Server (dist/mcp/), CLI (dist/cli/), and Isolated Daemon (dist/daemon/)
+# Build Web Control Plane (dist/web/), MCP Server (dist/mcp/), CLI (dist/cli/), and Isolated Daemon (dist/daemon/)
 npm run build:all
 ```
 
@@ -184,7 +198,7 @@ npm run build:all
 │   │   ├── bootstrap/                  # Profile registration & daemon startup wiring
 │   │   ├── api/                        # server.ts (HTTP/HTTPS API Gateway, Bearer auth & static UI hosting)
 │   │   ├── application/                # enclaveVault.ts, vaultLifecycle.ts, httpProxyExecutor.ts, executionProvider.ts
-│   │   ├── domain/                     # types.ts, crypto.ts, policyEngine.ts, ssrfGuard.ts, auditLedger.ts, responseScrubber.ts
+│   │   ├── domain/                     # types.ts, crypto.ts, policyEngine.ts, ssrfGuard.ts, auditLedger.ts, tokenSessions.ts, responseScrubber.ts
 │   │   ├── profiles/                   # profileRouter.ts (per-credential routing), vaultBackend.ts, t3nAdapter.ts
 │   │   └── infrastructure/             # fileStore.ts, nodeKeychain.ts, nodeNetworkTransport.ts, keychainTypes.ts, storage.ts
 │   ├── profile-spi/                    # Contract Boundary 2: vaultd <-> Profile (v1 SPI & Contract Testkit)
@@ -193,5 +207,5 @@ npm run build:all
 │       ├── remote-vaultd/              # RemoteVaultdProfileProvider (with delegation loop/hop checks)
 │       ├── t3/                         # T3ProfileProvider + reference Wasmtime TEE contract (contracts/vault-proxy)
 │       └── template/                   # Third-party Profile SPI scaffold
-└── tests/                              # Vitest test suite (52 tests across 12 files)
+└── tests/                              # Vitest test suite (53 tests across 12 files)
 ```

@@ -20,7 +20,7 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
    - **`local-vault`（默认，零外部依赖）**：本地软件加密库（AES-256-GCM + ECDSA P-256），由 `vaultd` / CLI / MCP 存储在 `~/.agent-key-vault/vault.json`。**不属于硬件 TEE。**
    - **`remote-isolated-proxy`（自托管隔离代理守护进程）**：运行在回环地址或独立 Docker 容器、局域网主机、云服务器（如阿里云 ECS）上的 HTTP/HTTPS 代理服务（`dist/daemon/server.mjs`），提供 Admin / Agent 双角色 Token 鉴权，托管瘦身 Web 控制台并将密钥与 DEK 与本地 Agent 进程彻底隔离。
    - **`t3-remote-unattested` / `t3-hardware-tee`（Terminal 3 接入）**：按需懒加载 `@terminal3/t3n-sdk` 连接 Terminal 3 节点（`testnet` / `sandbox` / `production`）。**仅当**存在受信 `TrustAnchor` 且硬件 Quote 远程证明验证通过（`verifyDkgAttestation` / 已验证的 `T3nClient.handshake()`）时才标注为 **`TEE`**（`t3-hardware-tee`）；否则明确标注为 `T3 Remote (Unattested)`。
-4. **SHA-256 哈希链与 ECDSA 签名审计日志（`vault.json.audit.json`）**：每次 Vault 变更、放行调用和策略拦截均写入独立的追加式链式账本（`prevHash → entryHash`，支持 `REQUEST_INTENT` + `COMPLETED`/`FAILED`/`DENIED` 两阶段审计）并附带 **ECDSA P-256** 签名，可检测文件损坏、截断和未重新签名的事后篡改（若配合外部备份的头部哈希或远程已验证 TEE 签名者，可进一步检测整链重签伪造）。
+4. **SHA-256 哈希链与 ECDSA 签名审计日志（`vault.json.audit.json`）**：每次 Vault 变更、放行调用和策略拦截均写入独立的追加式链式账本（`prevHash → entryHash`，完整记录 `REQUEST_INTENT` → `REQUEST_STARTED` → `COMPLETED` / `FAILED` / `DENIED` / `UNKNOWN`，并支持启动时悬空 Intent 恢复）与 **ECDSA P-256** 签名，可检测文件损坏、截断和未重新签名的事后篡改（若配合外部备份的头部哈希或远程已验证 TEE 签名者，可进一步检测整链重签伪造）。
 
 ---
 
@@ -45,6 +45,20 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
 ---
 
 ## 架构与数据流
+
+### 五模块工程架构（3 个运行时模块 + 2 个纯契约边界）
+
+```mermaid
+flowchart LR
+    Clients["packages/clients<br/>(Web / CLI / MCP / Shared)"] -->|"仅依赖契约"| ClientAPI["packages/client-vaultd-api<br/>(v1 DTO / 错误码 / Scope / 传输)"]
+    Vaultd["packages/vaultd<br/>(唯一权威控制守护进程)"] -->|"实现"| ClientAPI
+    Vaultd -->|"按凭据路由"| SPI["packages/profile-spi<br/>(v1 SPI + Contract Testkit)"]
+    Profiles["packages/profiles/*<br/>(local / remote-vaultd / t3 / template)"] -->|"实现"| SPI
+    Remote["profiles/remote-vaultd"] -->|"受控委托"| ClientAPI
+    Vaultd -. "仅 vaultd/bootstrap 可装配具体 Profile" .-> Profiles
+```
+
+### 请求与数据流向
 
 ```mermaid
 flowchart LR
@@ -147,7 +161,7 @@ node dist/cli/vault.mjs rotate-dek        # 轮换 DEK 并用新 Nonce 重加密
 ## 测试与构建
 
 ```bash
-# 运行全部单元测试与安全回归测试（策略引擎、SSRF/重定向、Bridge/文件锁、信封加密等）
+# 运行全部单元测试与安全回归测试（策略引擎、SSRF/重定向、文件锁、信封加密、Profile SPI 等）
 npm test
 
 # 运行安全回归全套检查（TypeScript 类型检查 + 五模块架构边界检查 + 测试 + Secret 扫描 + SAST 静态分析）
@@ -156,7 +170,7 @@ npm run security:check
 # 运行生产依赖漏洞审计（Critical 级 Fail Closed）
 npm run audit:prod
 
-# 构建全部产物：Web 控制面板 (dist/)、MCP Server (dist/mcp/)、CLI (dist/cli/)、隔离代理 (dist/daemon/)
+# 构建全部产物：Web 控制面板 (dist/web/)、MCP Server (dist/mcp/)、CLI (dist/cli/)、隔离代理 (dist/daemon/)
 npm run build:all
 ```
 
@@ -184,7 +198,7 @@ npm run build:all
 │   │   ├── bootstrap/                  # Profile 注册与守护进程装配入口
 │   │   ├── api/                        # server.ts（HTTP/HTTPS API 网关、Bearer 鉴权与前端托管）
 │   │   ├── application/                # enclaveVault.ts、vaultLifecycle.ts、httpProxyExecutor.ts、executionProvider.ts
-│   │   ├── domain/                     # types.ts、crypto.ts、policyEngine.ts、ssrfGuard.ts、auditLedger.ts、responseScrubber.ts
+│   │   ├── domain/                     # types.ts、crypto.ts、policyEngine.ts、ssrfGuard.ts、auditLedger.ts、tokenSessions.ts、responseScrubber.ts
 │   │   ├── profiles/                   # profileRouter.ts（每凭据路由）、vaultBackend.ts、t3nAdapter.ts
 │   │   └── infrastructure/             # fileStore.ts、nodeKeychain.ts、nodeNetworkTransport.ts、keychainTypes.ts、storage.ts
 │   ├── profile-spi/                    # 契约边界 2：vaultd <-> Profile（v1 SPI 与 Contract Testkit）
@@ -193,5 +207,5 @@ npm run build:all
 │       ├── remote-vaultd/              # RemoteVaultdProfileProvider（含委托防循环与跳数限制）
 │       ├── t3/                         # T3ProfileProvider + TEE 合约参考实现（contracts/vault-proxy）
 │       └── template/                   # 第三方 Profile SPI 脚手架模板
-└── tests/                              # Vitest 测试套件（12 个测试文件、52 个用例）
+└── tests/                              # Vitest 测试套件（12 个测试文件、53 个用例）
 ```
