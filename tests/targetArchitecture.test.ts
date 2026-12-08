@@ -543,7 +543,7 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
       };
       expect(healthRes.requestId).toBeTruthy();
       expect(healthRes.authorityId).toBe("auth-live-test");
-      expect(healthRes.sessionId).toContain("admin:");
+      expect(healthRes.sessionId).toContain("sess_admin_");
       expect(healthRes.authoritativeState.locked).toBe(false);
 
       // AR-P0-07 & AR-P0-08: Local-bound credential executes via ProfileRouter -> LocalProfileProvider
@@ -617,6 +617,145 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
         expect(isOfflineLockActive(vaultFile)).toBe(false);
         rmSync(dir, { recursive: true, force: true });
       }
+    } finally {
+      server.close();
+    }
+  });
+
+  it("AR-P1-01..05: Token TTL/revoke/rotate & Agent audit restriction, Profile lifecycle, Delegation anti-replay, and Credential Migration rollback", async () => {
+    const { createDefaultProfileRouter } = await import("../packages/vaultd/src/bootstrap/daemonMain");
+    const vault = new EnclaveVault(createMemoryStore(), {
+      keychain: new MemoryKeychainProvider(true),
+      argon2idParams: FAST_ARGON,
+    });
+    await vault.initialize({ mode: "keychain" });
+    const cred = await vault.addSecret({
+      name: "Migrating Key",
+      service: "github",
+      secretValue: "demo_migrate_secret",
+      profileId: "local-vault",
+    });
+
+    const registry = new VaultBackendRegistry(createMemoryStore());
+    const profileRouter = createDefaultProfileRouter(vault, registry);
+    const handler = createIsolatedDaemonHandler({
+      vault,
+      registry,
+      profileRouter,
+      authorityId: "auth-p1",
+      adminToken: "adm_p1",
+      agentToken: "agt_p1",
+    });
+
+    const server = http.createServer((req, res) => void handler(req, res));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // AR-P1-02: Agent cannot read full audit log
+      const agentAudit = await fetch(`${baseUrl}/v1/audit`, {
+        headers: { Authorization: "Bearer agt_p1" },
+      });
+      expect(agentAudit.status).toBe(403);
+
+      // AR-P1-02: Issue, revoke, and rotate scoped agent token
+      const issued = (await (
+        await fetch(`${baseUrl}/v1/tokens`, {
+          method: "POST",
+          headers: { Authorization: "Bearer adm_p1", "Content-Type": "application/json" },
+          body: JSON.stringify({ scope: "agent", label: "ci-worker", ttlMs: 60_000 }),
+        })
+      ).json()) as { token: string; session: { sessionId: string } };
+      expect(issued.token).toContain("agt_");
+
+      const okHealth = await fetch(`${baseUrl}/v1/health`, {
+        headers: { Authorization: `Bearer ${issued.token}` },
+      });
+      expect(okHealth.status).toBe(200);
+
+      const rotated = (await (
+        await fetch(`${baseUrl}/v1/tokens/${issued.session.sessionId}/rotate`, {
+          method: "POST",
+          headers: { Authorization: "Bearer adm_p1", "Content-Type": "application/json" },
+          body: "{}",
+        })
+      ).json()) as { token: string; session: { sessionId: string } };
+      expect(rotated.token).not.toBe(issued.token);
+
+      // Old rotated token is immediately rejected
+      const oldRejected = await fetch(`${baseUrl}/v1/health`, {
+        headers: { Authorization: `Bearer ${issued.token}` },
+      });
+      expect(oldRejected.status).toBe(401);
+
+      // Revoke new token -> 401
+      await fetch(`${baseUrl}/v1/tokens/${rotated.session.sessionId}/revoke`, {
+        method: "POST",
+        headers: { Authorization: "Bearer adm_p1" },
+      });
+      const revokedRejected = await fetch(`${baseUrl}/v1/health`, {
+        headers: { Authorization: `Bearer ${rotated.token}` },
+      });
+      expect(revokedRejected.status).toBe(401);
+
+      // AR-P1-03: Profile lifecycle states exposed cleanly
+      const profilesRes = (await (
+        await fetch(`${baseUrl}/v1/profiles`, {
+          headers: { Authorization: "Bearer adm_p1" },
+        })
+      ).json()) as {
+        defaultProfileId: string;
+        profiles: Array<{ manifest: { profileId: string }; health: { lifecycleState: string; ready: boolean } }>;
+      };
+      expect(profilesRes.defaultProfileId).toBe("local-vault");
+      expect(profilesRes.profiles.find((p) => p.manifest.profileId === "local-vault")?.health.lifecycleState).toBe("ACTIVATED");
+      expect(profilesRes.profiles.find((p) => p.manifest.profileId === "t3-cloud")?.health.ready).toBe(false);
+
+      // AR-P1-04: Server-side delegation anti-replay & hop limit
+      const replayReq = {
+        credentialId: cred.id,
+        method: "GET",
+        url: "https://api.github.com/repos/a/b/issues",
+        dryRun: true,
+        delegation: {
+          requestId: "req-del-1",
+          originAuthorityId: "auth-origin",
+          authorityChain: ["auth-origin"],
+          hopCount: 1,
+          maxHops: 3,
+          delegationToken: "del_tok_single_use_1",
+        },
+      };
+      const firstDel = await fetch(`${baseUrl}/v1/proxy/execute`, {
+        method: "POST",
+        headers: { Authorization: "Bearer agt_p1", "Content-Type": "application/json" },
+        body: JSON.stringify(replayReq),
+      });
+      expect(firstDel.status).toBe(200);
+
+      const replayedDel = await fetch(`${baseUrl}/v1/proxy/execute`, {
+        method: "POST",
+        headers: { Authorization: "Bearer agt_p1", "Content-Type": "application/json" },
+        body: JSON.stringify(replayReq),
+      });
+      expect(replayedDel.status).toBe(400);
+      expect(((await replayedDel.json()) as { code: string }).code).toBe("DELEGATION_TOKEN_REPLAYED");
+
+      // AR-P1-05: Credential migration rolls back when target T3 profile is unready
+      const migFail = await fetch(`${baseUrl}/v1/credentials/${cred.id}/migrate`, {
+        method: "POST",
+        headers: { Authorization: "Bearer adm_p1", "Content-Type": "application/json" },
+        body: JSON.stringify({ targetProfileId: "t3-cloud" }),
+      });
+      expect(migFail.status).toBe(503);
+      const descAfterRollback = await vault.getCredentialExecutionDescriptor(cred.id);
+      expect(descAfterRollback.credentialBinding?.profileId).toBe("local-vault");
+
+      const entries = await vault.ledger.getEntries();
+      expect(entries.some((e) => e.method === "MIGRATION_PLAN")).toBe(true);
+      expect(entries.some((e) => e.method === "MIGRATION_ROLLED_BACK")).toBe(true);
+      expect((await vault.ledger.verifyChain()).valid).toBe(true);
     } finally {
       server.close();
     }

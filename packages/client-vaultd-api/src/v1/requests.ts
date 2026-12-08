@@ -35,6 +35,7 @@ export interface ProxyExecuteRequest {
     authorityChain: string[];
     hopCount: number;
     maxHops: number;
+    delegationToken?: string;
   };
 }
 

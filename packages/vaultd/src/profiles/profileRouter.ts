@@ -2,9 +2,17 @@ import {
   ProfileSpiError,
   type ProfileExecutionRequest,
   type ProfileExecutionResult,
+  type ProfileHealth,
+  type ProfileManifest,
   type ProfileProvider,
 } from "@agent-key-vault/profile-spi";
 import type { SealedSecretRecord } from "../domain/types";
+
+export interface ProfileStateSnapshot {
+  manifest: ProfileManifest;
+  health: ProfileHealth;
+  isDefault: boolean;
+}
 
 /**
  * Resolves each credential's persistent `credentialBinding.profileId` to its
@@ -35,6 +43,41 @@ export class ProfileRouter {
 
   listProfiles(): ProfileProvider[] {
     return Array.from(this.providers.values());
+  }
+
+  async listProfileStates(): Promise<ProfileStateSnapshot[]> {
+    const out: ProfileStateSnapshot[] = [];
+    for (const provider of this.providers.values()) {
+      const health = await provider.healthCheck();
+      out.push({
+        manifest: provider.manifest,
+        health,
+        isDefault: provider.manifest.profileId === this.defaultProfileId,
+      });
+    }
+    return out;
+  }
+
+  async verifyProfileReady(profileId: string): Promise<ProfileHealth> {
+    const provider = this.providers.get(profileId);
+    if (!provider) {
+      throw new ProfileSpiError(
+        "PROFILE_UNAVAILABLE",
+        profileId,
+        `Profile "${profileId}" is not registered`
+      );
+    }
+    const health = await provider.healthCheck();
+    if (!health.ready) {
+      throw new ProfileSpiError(
+        provider.manifest.requiresAttestation && !health.attested
+          ? "PROFILE_NOT_ATTESTED"
+          : "PROFILE_UNAVAILABLE",
+        profileId,
+        health.reason || `Profile "${profileId}" is not ready (${health.lifecycleState})`
+      );
+    }
+    return health;
   }
 
   resolveForCredential(record: Pick<SealedSecretRecord, "id" | "credentialBinding">): ProfileProvider {

@@ -30,8 +30,6 @@ export const SCOPE_PERMISSIONS: Record<TokenScope, readonly ClientOperation[]> =
     "status:read",
     "capabilities:read",
     "proxy:execute",
-    "audit:read",
-    "audit:verify",
   ],
 };
 

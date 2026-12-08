@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as https from "node:https";
@@ -17,6 +17,7 @@ import { createNodeDnsResolver, createNodePinnedFetch } from "../infrastructure/
 import { PersistentRateLimitStore } from "../domain/policyEngine";
 import { isLoopbackHostname } from "../../../clients/shared/remoteProxyBackend";
 import { ActorContext, CredentialPolicy, HttpMethod, T3nEnvironment, VaultError } from "../domain/types";
+import { RedactedTokenSession, TokenSessionManager } from "../domain/tokenSessions";
 import { ProfileRouter } from "../profiles/profileRouter";
 import { VaultBackendRegistry } from "../profiles/vaultBackend";
 
@@ -24,6 +25,7 @@ export interface IsolatedDaemonOptions {
   vault: EnclaveVault;
   registry?: VaultBackendRegistry;
   profileRouter?: ProfileRouter;
+  tokenManager?: TokenSessionManager;
   authorityId?: string;
   adminToken: string;
   agentToken: string;
@@ -63,14 +65,6 @@ export function resolveDaemonServerTransport(
   throw new Error(
     `Refusing to start plaintext HTTP daemon on non-loopback host "${host}". Supply AGENT_VAULT_TLS_CERT and AGENT_VAULT_TLS_KEY, or bind 127.0.0.1.`
   );
-}
-
-function safeTokenEquals(a: string | undefined, b: string): boolean {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
 }
 
 async function readJsonBody(req: IncomingMessage, maxBytes = 2_097_152): Promise<Record<string, unknown>> {
@@ -196,14 +190,24 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
   const registry = options.registry ?? new VaultBackendRegistry(vault);
   const profileRouter = options.profileRouter;
   const authorityId = options.authorityId || `vaultd:${process.pid}`;
+  const tokenManager = options.tokenManager ?? new TokenSessionManager();
+  tokenManager.registerBootstrapToken({
+    token: adminToken,
+    scope: "admin",
+    label: "bootstrap-admin",
+  });
+  tokenManager.registerBootstrapToken({
+    token: agentToken,
+    scope: "agent",
+    label: "bootstrap-agent",
+  });
+  const seenDelegationTokens = new Set<string>();
 
-  const authenticate = (req: IncomingMessage): DaemonRole | null => {
+  const authenticate = (req: IncomingMessage): RedactedTokenSession | null => {
     const auth = req.headers.authorization;
     if (!auth || !auth.startsWith("Bearer ")) return null;
     const token = auth.slice("Bearer ".length).trim();
-    if (safeTokenEquals(token, adminToken)) return "admin";
-    if (safeTokenEquals(token, agentToken)) return "agent";
-    return null;
+    return tokenManager.authenticate(token);
   };
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -231,14 +235,15 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
       }
     }
 
-    const role = authenticate(req);
-    if (!role) {
+    const authSession = authenticate(req);
+    if (!authSession) {
       sendJson(res, 401, { error: "Unauthorized: valid Bearer token required", code: "DAEMON_UNAUTHORIZED" });
       return;
     }
 
+    const role: DaemonRole = authSession.scope;
     const requestId = randomUUID();
-    const sessionId = `${role}:${authorityId}`;
+    const sessionId = authSession.sessionId;
     const meta = { requestId, authorityId, sessionId };
 
     const requireAdmin = (): boolean => {
@@ -446,6 +451,55 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
         const execTimeoutMs = typeof body.timeoutMs === "number" ? body.timeoutMs : undefined;
         const execDryRun = typeof body.dryRun === "boolean" ? body.dryRun : undefined;
 
+        const rawDelegation =
+          body.delegation && typeof body.delegation === "object"
+            ? (body.delegation as {
+                requestId: string;
+                originAuthorityId: string;
+                authorityChain: string[];
+                hopCount: number;
+                maxHops: number;
+                delegationToken?: string;
+              })
+            : undefined;
+
+        if (rawDelegation) {
+          if (
+            Array.isArray(rawDelegation.authorityChain) &&
+            rawDelegation.authorityChain.includes(authorityId)
+          ) {
+            sendJson(res, 400, {
+              ...meta,
+              error: `Delegation loop detected: authority "${authorityId}" already in chain`,
+              code: "DELEGATION_LOOP_DETECTED",
+            });
+            return;
+          }
+          if (
+            typeof rawDelegation.hopCount === "number" &&
+            typeof rawDelegation.maxHops === "number" &&
+            rawDelegation.hopCount > rawDelegation.maxHops
+          ) {
+            sendJson(res, 400, {
+              ...meta,
+              error: `Delegation hopCount ${rawDelegation.hopCount} exceeds maxHops=${rawDelegation.maxHops}`,
+              code: "DELEGATION_HOP_LIMIT",
+            });
+            return;
+          }
+          if (rawDelegation.delegationToken) {
+            if (seenDelegationTokens.has(rawDelegation.delegationToken)) {
+              sendJson(res, 400, {
+                ...meta,
+                error: "Delegation token replay rejected",
+                code: "DELEGATION_TOKEN_REPLAYED",
+              });
+              return;
+            }
+            seenDelegationTokens.add(rawDelegation.delegationToken);
+          }
+        }
+
         if (profileRouter) {
           const descriptor = await vault.getCredentialExecutionDescriptor(credentialId);
           const spiResult = await profileRouter.executeForCredential(descriptor, {
@@ -609,19 +663,113 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
         return;
       }
 
+      if (method === "GET" && path === "/v1/tokens") {
+        if (!requireAdmin()) return;
+        sendJson(res, 200, { ...meta, sessions: tokenManager.listSessions() });
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/tokens") {
+        if (!requireAdmin()) return;
+        const body = await readJsonBody(req);
+        const scope = body.scope === "admin" ? "admin" : "agent";
+        const label = typeof body.label === "string" ? body.label : undefined;
+        const ttlMs = typeof body.ttlMs === "number" ? body.ttlMs : undefined;
+        const issued = tokenManager.issueSession({ scope, label, ttlMs });
+        sendJson(res, 201, { ...meta, ...issued });
+        return;
+      }
+
+      if (method === "POST" && path.startsWith("/v1/tokens/") && path.endsWith("/revoke")) {
+        if (!requireAdmin()) return;
+        const id = decodeURIComponent(path.slice("/v1/tokens/".length, -"/revoke".length));
+        const revoked = tokenManager.revokeSession(id);
+        if (!revoked) {
+          sendJson(res, 404, { ...meta, error: "Token session not found", code: "NOT_FOUND" });
+          return;
+        }
+        sendJson(res, 200, { ...meta, session: revoked });
+        return;
+      }
+
+      if (method === "POST" && path.startsWith("/v1/tokens/") && path.endsWith("/rotate")) {
+        if (!requireAdmin()) return;
+        const id = decodeURIComponent(path.slice("/v1/tokens/".length, -"/rotate".length));
+        const body = await readJsonBody(req);
+        const ttlMs = typeof body.ttlMs === "number" ? body.ttlMs : undefined;
+        const rotated = tokenManager.rotateSession(id, ttlMs);
+        if (!rotated) {
+          sendJson(res, 404, { ...meta, error: "Token session not found", code: "NOT_FOUND" });
+          return;
+        }
+        sendJson(res, 200, { ...meta, ...rotated });
+        return;
+      }
+
+      if (method === "GET" && path === "/v1/profiles") {
+        if (!profileRouter) {
+          sendJson(res, 200, { ...meta, profiles: [], defaultProfileId: "local-vault" });
+          return;
+        }
+        const profiles = await profileRouter.listProfileStates();
+        sendJson(res, 200, {
+          ...meta,
+          defaultProfileId: profileRouter.getDefaultProfileId(),
+          profiles,
+        });
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/profiles/default") {
+        if (!requireAdmin()) return;
+        if (!profileRouter) {
+          sendJson(res, 400, { ...meta, error: "ProfileRouter not configured", code: "BAD_REQUEST" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const profileId = String(body.profileId || "");
+        profileRouter.setDefaultProfileId(profileId);
+        sendJson(res, 200, { ...meta, defaultProfileId: profileRouter.getDefaultProfileId() });
+        return;
+      }
+
+      if (method === "POST" && path.startsWith("/v1/credentials/") && path.endsWith("/migrate")) {
+        if (!requireAdmin()) return;
+        if (!profileRouter) {
+          sendJson(res, 400, { ...meta, error: "ProfileRouter not configured", code: "BAD_REQUEST" });
+          return;
+        }
+        const credId = decodeURIComponent(path.slice("/v1/credentials/".length, -"/migrate".length));
+        const body = await readJsonBody(req);
+        const targetProfileId = String(body.targetProfileId || "");
+        const outcome = await vault.migrateCredentialProfile({
+          credentialId: credId,
+          targetProfileId,
+          verifyTargetReady: async (pid) => {
+            await profileRouter.verifyProfileReady(pid);
+          },
+          actor: "owner:admin",
+        });
+        sendJson(res, 200, { ...meta, ...outcome });
+        return;
+      }
+
       if (method === "GET" && path === "/v1/audit") {
+        if (!requireAdmin()) return;
         const entries = await vault.ledger.getEntries();
         const limitParam = parsedUrl.searchParams.get("limit");
         const limit = limitParam ? Math.max(1, Number(limitParam)) : undefined;
         sendJson(res, 200, {
+          ...meta,
           entries: limit ? entries.slice(-limit) : entries,
         });
         return;
       }
 
       if (method === "POST" && path === "/v1/audit/verify") {
+        if (!requireAdmin()) return;
         const verification = await vault.ledger.verifyChain();
-        sendJson(res, 200, verification);
+        sendJson(res, 200, { ...meta, ...verification });
         return;
       }
 

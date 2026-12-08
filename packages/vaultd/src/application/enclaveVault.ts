@@ -321,6 +321,110 @@ export class EnclaveVault {
     };
   }
 
+  /**
+   * Audited credential migration across execution profiles (AR-P1-05):
+   * plan -> verify target readiness -> switch binding -> commit (or rollback on failure).
+   */
+  async migrateCredentialProfile(params: {
+    credentialId: string;
+    targetProfileId: string;
+    verifyTargetReady: (profileId: string) => Promise<void>;
+    actor?: string;
+  }): Promise<{
+    credentialId: string;
+    previousProfileId: string;
+    targetProfileId: string;
+    migratedAtMs: number;
+  }> {
+    this.lifecycle.requireUnlockedDek();
+    const envelope = await this.lifecycle.readEnvelopeRequired();
+    const record = envelope.secrets.find((r) => r.id === params.credentialId);
+    if (!record) {
+      throw new Error(`Credential missing or revoked: ${params.credentialId}`);
+    }
+    const previousProfileId = record.credentialBinding?.profileId || "local-vault";
+    const actor = params.actor || "owner:admin";
+    const nowMs = Date.now();
+
+    await this.ledger.append({
+      executionMode: "local-vault",
+      actor,
+      credentialId: record.id,
+      credentialName: record.name,
+      placeholder: record.placeholder,
+      method: "MIGRATION_PLAN",
+      targetUrl: `vault://migration/${record.id}/${previousProfileId}->${params.targetProfileId}`,
+      egressHost: "local",
+      verdict: "VAULT_MUTATION",
+      policySummary: summarizePolicy(record.policy),
+      requestPayloadForDigest: {
+        action: "MIGRATION_PLAN",
+        previousProfileId,
+        targetProfileId: params.targetProfileId,
+      },
+    });
+
+    try {
+      await params.verifyTargetReady(params.targetProfileId);
+      const updatedRecord: SealedSecretRecord = {
+        ...record,
+        updatedAtMs: nowMs,
+        credentialBinding: {
+          profileId: params.targetProfileId,
+          boundAtMs: nowMs,
+        },
+      };
+      await this.lifecycle.writeEnvelope({
+        ...envelope,
+        secrets: envelope.secrets.map((r) => (r.id === record.id ? updatedRecord : r)),
+      });
+      await this.ledger.append({
+        executionMode: "local-vault",
+        actor,
+        credentialId: record.id,
+        credentialName: record.name,
+        placeholder: record.placeholder,
+        method: "MIGRATION_COMPLETED",
+        targetUrl: `vault://migration/${record.id}/${params.targetProfileId}`,
+        egressHost: "local",
+        verdict: "VAULT_MUTATION",
+        policySummary: summarizePolicy(record.policy),
+        requestPayloadForDigest: {
+          action: "MIGRATION_COMPLETED",
+          previousProfileId,
+          targetProfileId: params.targetProfileId,
+        },
+      });
+      return {
+        credentialId: record.id,
+        previousProfileId,
+        targetProfileId: params.targetProfileId,
+        migratedAtMs: nowMs,
+      };
+    } catch (err) {
+      await this.ledger.append({
+        executionMode: "local-vault",
+        actor,
+        credentialId: record.id,
+        credentialName: record.name,
+        placeholder: record.placeholder,
+        method: "MIGRATION_ROLLED_BACK",
+        targetUrl: `vault://migration/${record.id}/${previousProfileId}`,
+        egressHost: "local",
+        verdict: "DENIED",
+        phase: "FAILED",
+        denyReason: err instanceof Error ? err.message : String(err),
+        policySummary: summarizePolicy(record.policy),
+        requestPayloadForDigest: {
+          action: "MIGRATION_ROLLED_BACK",
+          previousProfileId,
+          targetProfileId: params.targetProfileId,
+        },
+      });
+      throw err;
+    }
+  }
+
   async executeWithEnclaveProxy(req: EnclaveHttpRequest): Promise<EnclaveHttpResponse> {
     const dekKey = this.lifecycle.requireUnlockedDek();
     const envelope = await this.lifecycle.readEnvelopeRequired();

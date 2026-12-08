@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { ProxyExecuteRequest } from "@agent-key-vault/client-vaultd-api";
 import {
   ProfileSpiError,
@@ -101,6 +102,7 @@ export class RemoteVaultdProfileProvider implements ProfileProvider {
         authorityChain: [...currentChain, this.config.authorityId],
         hopCount,
         maxHops,
+        delegationToken: req.delegation?.delegationToken || randomBytes(16).toString("base64url"),
       },
     };
 

@@ -17,6 +17,7 @@ export interface DelegationContext {
   authorityChain: string[];
   hopCount: number;
   maxHops: number;
+  delegationToken?: string;
 }
 
 export interface ProfileExecutionRequest {

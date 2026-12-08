@@ -126,7 +126,8 @@ describe("Self-Hosted Isolated Proxy & 3-Tier Backend Switching", () => {
     expect(deniedPayload.allowed).toBe(false);
     expect(deniedPayload.statusCode).toBe(403);
 
-    const auditVerify = await agentBackend.verifyAuditChain();
+    await expect(agentBackend.getAuditEntries()).rejects.toThrow(/Admin token required/i);
+    const auditVerify = await adminBackend.verifyAuditChain();
     expect(auditVerify.valid).toBe(true);
   });
 

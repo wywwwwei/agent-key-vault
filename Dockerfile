@@ -1,12 +1,12 @@
-FROM node:22-alpine AS builder
+FROM node:22.12.0-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts
 COPY tsconfig.json packages ./packages/
 COPY vite.config.ts index.html ./
-RUN npm run build:daemon
+RUN npm run build:daemon && npm prune --omit=dev
 
-FROM node:22-alpine
+FROM node:22.12.0-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 # Default to loopback; for LAN/cloud exposure set AGENT_VAULT_HOST=0.0.0.0
