@@ -261,11 +261,22 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     void this.requestJson("/v1/lock", { method: "POST", body: "{}" }).catch(() => {});
   }
 
+  lockVaultConfirmed(): Promise<VaultLockStatus> {
+    return this.requestJson<VaultLockStatus>("/v1/lock", { method: "POST", body: "{}" });
+  }
+
   setIdleTimeoutMs(ms: number): void {
     void this.requestJson("/v1/idle-timeout", {
       method: "POST",
       body: JSON.stringify({ ms }),
     }).catch(() => {});
+  }
+
+  setIdleTimeoutMsConfirmed(ms: number): Promise<VaultLockStatus> {
+    return this.requestJson<VaultLockStatus>("/v1/idle-timeout", {
+      method: "POST",
+      body: JSON.stringify({ ms }),
+    });
   }
 
   async changeMasterPassword(oldPassword: string, newPassword: string): Promise<void> {

@@ -28,6 +28,7 @@ export interface ActorContext {
 
 export type AuditPhase =
   | "REQUEST_INTENT"
+  | "REQUEST_STARTED"
   | "COMPLETED"
   | "DENIED"
   | "FAILED"

@@ -52,6 +52,12 @@ async function main() {
   }
 
   if (remoteUrl && remoteToken) {
+    if (process.env.AGENT_VAULT_OFFLINE === "1") {
+      console.error(
+        `[agent-key-vault-mcp] Refusing AGENT_VAULT_OFFLINE=1 because an active vaultd authority is configured or running (${remoteUrl}).`
+      );
+      process.exit(1);
+    }
     try {
       const state = await registry.connectRemoteProxy({
         baseUrl: remoteUrl,
@@ -59,16 +65,16 @@ async function main() {
         label: process.env.AGENT_VAULT_REMOTE_LABEL,
       });
       console.error(
-        `[agent-key-vault-mcp] Connected to Remote Isolated Proxy (${state.baseUrl}, role=${state.role ?? "unknown"})`
+        `[agent-key-vault-mcp] Connected to vaultd Authority (${state.baseUrl}, role=${state.role ?? "unknown"})`
       );
     } catch (err) {
       console.error(
-        `[agent-key-vault-mcp] Remote Isolated Proxy connection failed:`,
+        `[agent-key-vault-mcp] vaultd Authority connection failed (Fail Closed):`,
         err instanceof Error ? err.message : err
       );
       process.exit(1);
     }
-  } else {
+  } else if (process.env.AGENT_VAULT_OFFLINE === "1") {
     const backend = registry.getBackend();
     try {
       const lockStatus = await backend.getLockStatus();
@@ -93,6 +99,11 @@ async function main() {
         err instanceof Error ? err.message : err
       );
     }
+  } else {
+    console.error(
+      `[agent-key-vault-mcp] Fail Closed: no running vaultd authority found (${vaultPath}.vaultd.json) and AGENT_VAULT_REMOTE_URL/TOKEN not set. Start vaultd ('npm run daemon') or set AGENT_VAULT_OFFLINE=1 explicitly.`
+    );
+    process.exit(1);
   }
 
   // Optional: connect automatically to Terminal 3 if env vars are supplied

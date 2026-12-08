@@ -338,10 +338,43 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
       expect(bStatus.status.kind).toBe("local-vault");
       const switched = await adminBackend.switchDaemonToLocal();
       expect(switched.status.kind).toBe("local-vault");
+
+      // AR-P0-02: lockVaultConfirmed returns authoritative locked status
+      const lockedState = await adminBackend.lockVaultConfirmed();
+      expect(lockedState.locked).toBe(true);
     } finally {
       s1.close();
       s2.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("AR-P0-01: serializes 60 concurrent AuditLedger appends with unique seq and valid hash chain", async () => {
+    const { AuditLedger } = await import("../src/core/auditLedger");
+    const ledger = new AuditLedger(createMemoryStore());
+    await Promise.all(
+      Array.from({ length: 60 }, (_, idx) =>
+        ledger.append({
+          executionMode: "local-vault",
+          actor: `worker:${idx}`,
+          credentialId: "cred-1",
+          credentialName: "Concurrent Test",
+          placeholder: "{{vault.test}}",
+          method: "GET",
+          targetUrl: "https://api.github.com/user",
+          egressHost: "api.github.com",
+          verdict: "ALLOWED",
+          phase: "COMPLETED",
+          policySummary: "read-only",
+          requestPayloadForDigest: { idx },
+        })
+      )
+    );
+    const entries = await ledger.getEntries();
+    expect(entries).toHaveLength(60);
+    expect(entries.map((e) => e.seq)).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
+    const verification = await ledger.verifyChain();
+    expect(verification.valid).toBe(true);
+    expect(verification.checkedCount).toBe(60);
   });
 });

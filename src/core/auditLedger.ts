@@ -67,6 +67,7 @@ export class AuditLedger {
   private readonly store: KeyValueStore;
   private readonly adapter?: AuditLedgerAdapter;
   private signerPromise: Promise<EnclaveSigningIdentity> | null = null;
+  private appendQueue: Promise<void> = Promise.resolve();
 
   constructor(store: KeyValueStore = unifiedStorage, adapter?: AuditLedgerAdapter) {
     this.store = store;
@@ -122,7 +123,18 @@ export class AuditLedger {
   }
 
   async append(params: AppendAuditParams): Promise<AuditEntry> {
-    const maxAttempts = 4;
+    let result!: AuditEntry;
+    const run = this.appendQueue.then(async () => {
+      result = await this.appendSerialized(params);
+    });
+    // Keep queue alive even if one append fails
+    this.appendQueue = run.catch(() => {});
+    await run;
+    return result;
+  }
+
+  private async appendSerialized(params: AppendAuditParams): Promise<AuditEntry> {
+    const maxAttempts = 6;
     const signer = await this.getSigner();
     const timestampMs = params.timestampMs ?? Date.now();
     const timestamp = new Date(timestampMs).toISOString();

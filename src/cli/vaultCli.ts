@@ -83,9 +83,23 @@ async function promptSecret(label: string): Promise<string> {
 
 async function main() {
   const args = process.argv.slice(2);
-  const cmd = args[0] || "status";
+  const offlineMode = args.includes("--offline");
+  const positional = args.filter((a) => a !== "--offline");
+  const cmd = positional[0] || "status";
   const vaultPath = getDefaultVaultFilePath();
   const liveDaemon = tryConnectLiveVaultd(vaultPath);
+
+  if (offlineMode && liveDaemon) {
+    throw new Error(
+      `Refusing --offline mode because an active vaultd daemon is running (${vaultPath}.vaultd.json). Stop vaultd first or omit --offline.`
+    );
+  }
+  if (!offlineMode && !liveDaemon) {
+    throw new Error(
+      `No active vaultd authority found. Start vaultd ('npm run daemon') or set AGENT_VAULT_REMOTE_URL + AGENT_VAULT_ADMIN_TOKEN. Pass --offline explicitly only when vaultd is stopped.`
+    );
+  }
+
   const store = new FileKeyValueStore(vaultPath);
   const keychain = createNodeKeychainProvider();
   const vault = new EnclaveVault(store, { keychain });
@@ -94,7 +108,7 @@ async function main() {
     const status = liveDaemon ? await liveDaemon.getLockStatus() : await vault.getStatus();
     console.log(
       JSON.stringify(
-        { vaultPath, authority: liveDaemon ? "vaultd" : "offline-file", ...status },
+        { vaultPath, authority: liveDaemon ? "vaultd" : "offline-explicit", ...status },
         null,
         2
       )
@@ -103,8 +117,8 @@ async function main() {
   }
 
   if (cmd === "init") {
-    const forcePassword = args.includes("--password");
-    const forceKeychain = args.includes("--keychain");
+    const forcePassword = positional.includes("--password");
+    const forceKeychain = positional.includes("--keychain");
     const kcAvail = await keychain.checkAvailability();
 
     if (!forcePassword && (forceKeychain || kcAvail.available)) {
@@ -126,14 +140,15 @@ async function main() {
 
   if (cmd === "lock") {
     if (liveDaemon) {
-      liveDaemon.lockVault();
-      // Give the POST /v1/lock request a tick to complete
-      await new Promise((r) => setTimeout(r, 50));
+      const next = await liveDaemon.lockVaultConfirmed();
+      if (!next.locked) {
+        throw new Error("vaultd did not confirm locked state.");
+      }
       console.log("Vault locked across active vaultd authority.");
       return;
     }
     vault.lock();
-    console.log("Vault locked (offline CLI process only; start vaultd for cross-process lock authority).");
+    console.log("Vault locked (explicit --offline mode).");
     return;
   }
 

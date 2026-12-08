@@ -54,7 +54,7 @@ export const App: React.FC = () => {
   } = useVaultController();
 
   const handleLock = () => {
-    lockVault();
+    void lockVault();
     setSecurityModalOpen(false);
     setAddModalOpen(false);
     setTestingSecret(null);

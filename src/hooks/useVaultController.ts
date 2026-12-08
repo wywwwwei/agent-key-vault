@@ -250,9 +250,9 @@ export function useVaultController() {
     [requireBackend, refreshState]
   );
 
-  const lockVault = useCallback(() => {
-    requireBackend().lockVault();
-    void refreshState();
+  const lockVault = useCallback(async () => {
+    await requireBackend().lockVaultConfirmed();
+    await refreshState();
   }, [requireBackend, refreshState]);
 
   const addSecret = useCallback(
@@ -309,9 +309,9 @@ export function useVaultController() {
   }, [requireBackend]);
 
   const setIdleTimeoutMs = useCallback(
-    (ms: number) => {
-      requireBackend().setIdleTimeoutMs(ms);
-      void refreshState();
+    async (ms: number) => {
+      await requireBackend().setIdleTimeoutMsConfirmed(ms);
+      await refreshState();
     },
     [requireBackend, refreshState]
   );
