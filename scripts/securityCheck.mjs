@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 const ROOT = process.cwd();
-const SCAN_DIRS = ["packages", "contracts", "scripts"];
+const SCAN_DIRS = ["packages", "scripts"];
 const SOURCE_EXTS = new Set([".ts", ".tsx", ".js", ".mjs", ".json", ".rs", ".wit", ".html"]);
 
 function walkFiles(dir) {
@@ -58,7 +58,7 @@ function runSecretScan() {
     console.error("Secret Scan FAILED:\n" + findings.join("\n"));
     process.exit(1);
   }
-  console.log("Secret Scan PASSED: 0 hardcoded secrets found across packages/, contracts/, scripts/.");
+  console.log("Secret Scan PASSED: 0 hardcoded secrets found across packages/, scripts/.");
 }
 
 function runSastScan() {

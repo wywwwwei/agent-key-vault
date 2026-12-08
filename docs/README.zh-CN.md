@@ -166,9 +166,10 @@ npm run build:all
 
 ```text
 ├── Dockerfile                      # Self-Hosted Isolated Proxy 守护进程容器镜像
-├── SECURITY_EXCEPTIONS.md          # 有期限的依赖漏洞豁免登记表
-├── SECURITY_MODEL.md               # 正式安全模型、威胁边界矩阵与密码学限制说明
-├── contracts/vault-proxy/          # T3N Wasmtime TEE 合约参考实现 (Rust + WIT)
+├── docs/
+│   ├── README.zh-CN.md                 # 中文文档
+│   ├── SECURITY_EXCEPTIONS.md          # 有期限的依赖漏洞豁免登记表
+│   └── SECURITY_MODEL.md               # 正式安全模型、威胁边界矩阵与密码学限制说明
 ├── scripts/
 │   ├── checkArchitectureBoundaries.mjs # 五模块依赖边界检查脚本（check:arch）
 │   └── securityCheck.mjs               # 零依赖 Secret 扫描与 SAST 静态分析脚本
@@ -190,7 +191,7 @@ npm run build:all
 │   └── profiles/                       # 运行时模块 3：执行位置实现
 │       ├── local/                      # LocalProfileProvider
 │       ├── remote-vaultd/              # RemoteVaultdProfileProvider（含委托防循环与跳数限制）
-│       ├── t3/                         # T3ProfileProvider（未通过硬件证明时 Fail Closed）
+│       ├── t3/                         # T3ProfileProvider + TEE 合约参考实现（contracts/vault-proxy）
 │       └── _template/                  # 第三方 Profile SPI 脚手架模板
 └── tests/                              # Vitest 测试套件（12 个测试文件、52 个用例）
 ```

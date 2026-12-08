@@ -166,9 +166,10 @@ npm run build:all
 
 ```text
 ├── Dockerfile                      # Container image for Self-Hosted Isolated Proxy Daemon
-├── SECURITY_EXCEPTIONS.md          # Time-bound dependency vulnerability exceptions register
-├── SECURITY_MODEL.md               # Formal threat model, scope matrix, and cryptographic limits
-├── contracts/vault-proxy/          # Reference T3N Wasmtime TEE contract (Rust + WIT)
+├── docs/
+│   ├── README.zh-CN.md                 # Chinese documentation
+│   ├── SECURITY_EXCEPTIONS.md          # Time-bound dependency vulnerability exceptions register
+│   └── SECURITY_MODEL.md               # Formal threat model, scope matrix, and cryptographic limits
 ├── scripts/
 │   ├── checkArchitectureBoundaries.mjs # 5-module dependency boundary check (check:arch)
 │   └── securityCheck.mjs               # Zero-dependency Secret Scan & SAST static checks
@@ -190,7 +191,7 @@ npm run build:all
 │   └── profiles/                       # Runtime Module 3: Execution location implementations
 │       ├── local/                      # LocalProfileProvider
 │       ├── remote-vaultd/              # RemoteVaultdProfileProvider (with delegation loop/hop checks)
-│       ├── t3/                         # T3ProfileProvider (fail-closed without hardware attestation)
+│       ├── t3/                         # T3ProfileProvider + reference Wasmtime TEE contract (contracts/vault-proxy)
 │       └── _template/                  # Third-party Profile SPI scaffold
 └── tests/                              # Vitest test suite (52 tests across 12 files)
 ```
