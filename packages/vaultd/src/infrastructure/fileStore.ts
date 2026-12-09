@@ -29,12 +29,23 @@ import {
 
 export { VAULT_ENVELOPE_STORAGE_KEY };
 
+export function expandTildePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") {
+    return homedir();
+  }
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
 export function getDefaultVaultFilePath(): string {
-  return (
-    process.env.AGENT_VAULT_PATH ||
-    process.env.T3_VAULT_PATH ||
-    join(homedir(), ".agent-key-vault", "vault.json")
-  );
+  const envPath = process.env.AGENT_VAULT_PATH || process.env.T3_VAULT_PATH;
+  if (envPath && envPath.trim()) {
+    return expandTildePath(envPath);
+  }
+  return join(homedir(), ".agent-key-vault", "vault.json");
 }
 
 export interface FileStoreOptions {

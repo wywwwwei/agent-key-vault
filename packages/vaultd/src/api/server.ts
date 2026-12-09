@@ -4,7 +4,6 @@ import * as http from "node:http";
 import * as https from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { ProfileSpiError } from "@agent-key-vault/profile-spi";
 import { EnclaveVault } from "../application/enclaveVault";
 import {
@@ -212,8 +211,45 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
   };
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const rawHostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
+    if (injectLoopbackAdminToken && rawHostHeader) {
+      let hostValid = false;
+      try {
+        const parsedHost = new URL(`http://${rawHostHeader}`);
+        hostValid =
+          isLoopbackHostname(parsedHost.hostname) ||
+          allowedCorsOrigins.some((o) => {
+            try {
+              return new URL(o).host === rawHostHeader;
+            } catch {
+              return false;
+            }
+          });
+      } catch {
+        hostValid = false;
+      }
+      if (!hostValid) {
+        sendJson(res, 403, { error: "Forbidden Host header", code: "DAEMON_FORBIDDEN_HOST" });
+        return;
+      }
+    }
+
+    const secFetchSite =
+      typeof req.headers["sec-fetch-site"] === "string"
+        ? req.headers["sec-fetch-site"].toLowerCase()
+        : undefined;
+    if (secFetchSite === "cross-site") {
+      sendJson(res, 403, { error: "Cross-site requests blocked", code: "DAEMON_CROSS_SITE_BLOCKED" });
+      return;
+    }
+
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-    if (origin && isOriginAllowedForDaemon(origin, allowedCorsOrigins)) {
+    const originAllowed = origin ? isOriginAllowedForDaemon(origin, allowedCorsOrigins) : false;
+    if (origin && !originAllowed) {
+      sendJson(res, 403, { error: "Forbidden Origin", code: "DAEMON_FORBIDDEN_ORIGIN" });
+      return;
+    }
+    if (origin && originAllowed) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
@@ -221,6 +257,10 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
     }
 
     if (req.method === "OPTIONS") {
+      if (!origin || !originAllowed) {
+        sendJson(res, 403, { error: "CORS preflight rejected", code: "DAEMON_FORBIDDEN_ORIGIN" });
+        return;
+      }
       res.statusCode = 204;
       res.end();
       return;
@@ -275,6 +315,32 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
             secretCount: lock.secretCount,
             defaultProfileId: profileRouter?.getDefaultProfileId() ?? "local-vault",
           },
+        });
+        return;
+      }
+
+      if (method === "GET" && path === "/v1/setup/mcp") {
+        if (!requireAdmin()) return;
+        const mcpEntryPath = resolve(process.cwd(), "dist/mcp/server.mjs");
+        const vaultFilePath = getDefaultVaultFilePath();
+        const config = {
+          mcpServers: {
+            "agent-key-vault": {
+              command: "node",
+              args: [mcpEntryPath],
+              env: {
+                AGENT_VAULT_PATH: vaultFilePath,
+              },
+            },
+          },
+        };
+        sendJson(res, 200, {
+          ...meta,
+          mcpEntryPath,
+          mcpBundleExists: existsSync(mcpEntryPath),
+          vaultFilePath,
+          configJson: JSON.stringify(config, null, 2),
+          note: "Uses auto-discovered Agent-scoped token via .vaultd.json; Admin Token is never included.",
         });
         return;
       }
@@ -914,8 +980,19 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
         });
 
   const discoveryPath = `${vaultPath}.vaultd.json`;
+  const cleanupDiscovery = () => {
+    try {
+      unlinkSync(discoveryPath);
+    } catch {
+      // ignore
+    }
+  };
 
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    server.once("error", (err) => {
+      cleanupDiscovery();
+      rejectPromise(err);
+    });
     server.listen(port, host, () => {
       const addr = server.address();
       const boundPort = addr && typeof addr !== "string" ? addr.port : port;
@@ -940,17 +1017,10 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
         // Ignore discovery write failure on read-only paths
       }
       console.error(`[agent-vault-daemon] Listening on ${baseUrl}`);
-      resolve();
+      resolvePromise();
     });
   });
 
-  const cleanupDiscovery = () => {
-    try {
-      unlinkSync(discoveryPath);
-    } catch {
-      // ignore
-    }
-  };
   server.on("close", cleanupDiscovery);
   process.once("SIGINT", () => {
     cleanupDiscovery();
@@ -962,15 +1032,4 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
   });
 
   return server;
-}
-
-if (
-  typeof process !== "undefined" &&
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  startIsolatedDaemon().catch((err) => {
-    console.error("[agent-vault-daemon] Fatal error:", err);
-    process.exit(1);
-  });
 }
