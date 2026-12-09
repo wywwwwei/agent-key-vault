@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AuditLedger, GENESIS_HASH } from "../packages/vaultd/src/domain/auditLedger";
+import { AuditLedger, GENESIS_HASH } from "../packages/vaultd/src/modules/audit";
 import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
 
 describe("AuditLedger", () => {

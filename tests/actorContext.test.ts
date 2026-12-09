@@ -1,12 +1,8 @@
-import { describe, expect, it } from "vitest";
 import * as http from "node:http";
-import { createIsolatedDaemonHandler } from "../packages/vaultd/src/api/server";
-import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
-import { createDefaultProfileRouter } from "../packages/vaultd/src/bootstrap/daemonMain";
-import { TokenSessionManager } from "../packages/vaultd/src/domain/tokenSessions";
-import type { AuditEntry, CredentialPolicy } from "../packages/vaultd/src/domain/types";
-import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
-import { VaultBackendRegistry } from "../packages/vaultd/src/profiles/vaultBackend";
+import { describe, expect, it } from "vitest";
+import type { AuditEntry, CredentialPolicy } from "@agent-key-vault/client-vaultd-api";
+import { createAuthorityRuntime } from "../packages/vaultd/src/bootstrap";
+import { createGatewayHandler } from "../packages/vaultd/src/gateway";
 
 const POLICY: CredentialPolicy = {
   flags: {
@@ -25,22 +21,15 @@ const POLICY: CredentialPolicy = {
 
 describe("ActorContext End-to-End Propagation (C06 / U05)", () => {
   it("propagates authenticated actorId, sessionId, tokenId, and scope through ProfileRouter into Audit without adapter overwrite", async () => {
-    const store = createMemoryStore();
-    const vault = new EnclaveVault(store);
-    await vault.initialize({ masterPassword: "ActorContextPropPass#2026" });
-
-    const registry = new VaultBackendRegistry(vault);
-    const profileRouter = createDefaultProfileRouter(vault, registry);
-    const tokenManager = new TokenSessionManager();
-
-    const handler = createIsolatedDaemonHandler({
-      vault,
-      registry,
-      profileRouter,
-      tokenManager,
+    const rt = createAuthorityRuntime({
       authorityId: "auth-actor-prop",
       adminToken: "adm_actor_test_001",
       agentToken: "agt_actor_default_001",
+    });
+    await rt.lifecycle.initialize({ masterPassword: "ActorContextPropPass#2026" });
+
+    const handler = createGatewayHandler({
+      core: rt.coreTransport,
     });
 
     const server = http.createServer((req, res) => void handler(req, res));
@@ -49,7 +38,6 @@ describe("ActorContext End-to-End Propagation (C06 / U05)", () => {
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
     try {
-      // Issue a dedicated scoped agent token with label "planner-alpha"
       const tokenResp = await fetch(`${baseUrl}/v1/tokens`, {
         method: "POST",
         headers: {
@@ -64,7 +52,7 @@ describe("ActorContext End-to-End Propagation (C06 / U05)", () => {
         session: { sessionId: string; label: string; scope: "agent" };
       };
 
-      const cred = await vault.addSecret({
+      const cred = await rt.credentials.addCredential({
         name: "GitHub Actor Prop",
         service: "github",
         secretValue: "ghp_actor_prop_secret_9876",

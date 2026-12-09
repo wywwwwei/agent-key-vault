@@ -1,12 +1,23 @@
 import * as http from "node:http";
-import { describe, expect, it, beforeEach } from "vitest";
-import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
-import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
-import { createNodePinnedFetch } from "../packages/vaultd/src/infrastructure/nodeNetworkTransport";
-import { clearRateLimitWindow, evaluatePolicy } from "../packages/vaultd/src/domain/policyEngine";
-import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
-import { checkHostnameSsrf, checkIpAddressSsrf, DnsResolver } from "../packages/vaultd/src/domain/ssrfGuard";
-import { CredentialPolicy } from "../packages/vaultd/src/domain/types";
+import type { CredentialPolicy, EnclaveHttpRequest } from "@agent-key-vault/client-vaultd-api";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createAuthorityRuntime } from "../packages/vaultd/src/bootstrap";
+import {
+  createNodePinnedFetch,
+  type DnsResolver,
+  MemoryKeychainProvider,
+} from "../packages/vaultd/src/infrastructure";
+import {
+  checkHostnameSsrf,
+  checkIpAddressSsrf,
+  executeHttpProxy,
+  type HttpProxyRequest,
+} from "../packages/vaultd/src/modules/execution";
+import {
+  clearRateLimitWindow,
+  evaluatePolicy,
+  summarizePolicy,
+} from "../packages/vaultd/src/modules/policy";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
@@ -28,13 +39,32 @@ function permissivePublicPolicy(allowedHosts: string[]): CredentialPolicy {
 }
 
 async function createTestVault(dnsResolver?: DnsResolver) {
-  const vault = new EnclaveVault(createMemoryStore(), {
+  const rt = createAuthorityRuntime({
     keychain: new MemoryKeychainProvider(true),
     argon2idParams: FAST_ARGON,
     dnsResolver,
   });
-  await vault.initialize({ mode: "keychain" });
-  return vault;
+  await rt.lifecycle.initialize({ mode: "keychain" });
+  return {
+    ledger: rt.audit.underlyingLedger,
+    addSecret: (input: Parameters<typeof rt.credentials.addCredential>[0]) =>
+      rt.credentials.addCredential(input),
+    executeWithEnclaveProxy: async (
+      req: EnclaveHttpRequest & Partial<HttpProxyRequest>
+    ) => {
+      const record = await rt.credentials.getSealedRecordForAuthority(req.credentialId);
+      return executeHttpProxy(
+        {
+          dekKey: rt.lifecycle.requireUnlockedDek(),
+          record,
+          audit: rt.audit,
+          policy: { evaluate: evaluatePolicy, summarize: summarizePolicy },
+          defaultDnsResolver: dnsResolver,
+        },
+        req
+      );
+    },
+  };
 }
 
 describe("P0-03 SSRF, DNS & Redirect Protection", () => {

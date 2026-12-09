@@ -1,17 +1,25 @@
-import { describe, expect, it, beforeEach } from "vitest";
-import { AuditLedger } from "../packages/vaultd/src/domain/auditLedger";
-import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
-import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createAuthorityRuntime } from "../packages/vaultd/src/bootstrap";
 import {
   createNodeKeychainProvider,
+  generateEnclaveSigningIdentity,
+  type KeyValueStore,
   LinuxSecretServiceProvider,
   MacOsKeychainProvider,
+  MemoryKeychainProvider,
+  VaultVersionConflictError,
   WindowsCredentialManagerProvider,
-} from "../packages/vaultd/src/infrastructure/nodeKeychain";
-import { clearRateLimitWindow, PersistentRateLimitStore } from "../packages/vaultd/src/domain/policyEngine";
-import { createMemoryStore, KeyValueStore } from "../packages/vaultd/src/infrastructure/storage";
-import { VaultVersionConflictError } from "../packages/vaultd/src/domain/types";
-import { T3CloudEnclaveBackend } from "../packages/vaultd/src/profiles/vaultBackend";
+} from "../packages/vaultd/src/infrastructure";
+import { createMemoryAuthorityDatabase } from "../packages/vaultd/src/infrastructure/authorityDatabase";
+import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
+import { AuditLedger } from "../packages/vaultd/src/modules/audit";
+import { executeHttpProxy } from "../packages/vaultd/src/modules/execution";
+import {
+  clearRateLimitWindow,
+  evaluatePolicy,
+  PersistentRateLimitStore,
+  summarizePolicy,
+} from "../packages/vaultd/src/modules/policy";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
@@ -20,70 +28,66 @@ describe("Architecture Optimizations & Platform Abstractions", () => {
     clearRateLimitWindow();
   });
 
-  it("executes T3CloudEnclaveBackend proxy calls through remoteExecutor without local unsealing", async () => {
-    const store = createMemoryStore();
-    const vault = new EnclaveVault(store, {
+  it("executes remote TEE proxy calls through remoteExecutor without local unsealing", async () => {
+    const rt = createAuthorityRuntime({
       keychain: new MemoryKeychainProvider(true),
       argon2idParams: FAST_ARGON,
     });
-    await vault.initialize({ mode: "keychain" });
+    await rt.lifecycle.initialize({ mode: "keychain" });
     const secretValue = "ghp_RemoteTeeOnlySecret9988";
-    const secret = await vault.addSecret({
+    const secret = await rt.credentials.addCredential({
       name: "Remote GitHub",
       service: "github",
       secretValue,
     });
 
+    const record = await rt.credentials.getSealedRecordForAuthority(secret.id);
     let remoteCalledWithPlaceholder = "";
-    const backend = new T3CloudEnclaveBackend(
-      vault,
+
+    const res = await executeHttpProxy(
       {
-        connected: true,
-        environment: "testnet",
-        nodeUrl: "https://testnet.t3n.network",
-        did: "did:t3n:tee-node",
-        attestationVerified: true,
+        dekKey: rt.lifecycle.requireUnlockedDek(),
+        record,
+        audit: rt.audit,
+        policy: { evaluate: evaluatePolicy, summarize: summarizePolicy },
       },
       {
+        credentialId: secret.id,
+        actor: "agent:remote-tee",
+        stepTitle: "Remote TEE proxy execution",
+        method: "GET",
+        url: "https://api.github.com/repos/org/repo/issues",
+        executionMode: "t3-hardware-tee",
         remoteExecutor: async (input) => {
           remoteCalledWithPlaceholder = input.headers.Authorization;
           return {
             status: 200,
             body: JSON.stringify({ ok: true, remoteTee: true }),
-            remoteAttested: true,
           };
         },
       }
     );
 
-    const res = await backend.executeProxy({
-      credentialId: secret.id,
-      actor: "agent:remote-tee",
-      stepTitle: "Remote TEE proxy execution",
-      method: "GET",
-      url: "https://api.github.com/repos/org/repo/issues",
-    });
-
     expect(res.allowed).toBe(true);
     expect(res.statusCode).toBe(200);
-    // Remote TEE receives ONLY placeholder, never locally unsealed secret
     expect(remoteCalledWithPlaceholder).toBe(`Bearer ${secret.placeholder}`);
     expect(remoteCalledWithPlaceholder).not.toContain(secretValue);
     expect(JSON.parse(res.sanitizedBody)).toEqual({ ok: true, remoteTee: true });
   });
 
   it("persists rate-limit windows across vault restarts via PersistentRateLimitStore", async () => {
-    const vaultStore = createMemoryStore();
-    const rateStore = createMemoryStore();
+    const sharedStore = createMemoryStore();
     const keychain = new MemoryKeychainProvider(true);
 
-    const vault1 = new EnclaveVault(vaultStore, {
+    const rt1 = createAuthorityRuntime({
+      database: createMemoryAuthorityDatabase(sharedStore),
       keychain,
       argon2idParams: FAST_ARGON,
-      rateLimitStore: new PersistentRateLimitStore(rateStore),
+      dnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
+      pinnedFetch: async () => new Response("ok", { status: 200 }),
     });
-    await vault1.initialize({ mode: "keychain" });
-    const cred = await vault1.addSecret({
+    await rt1.lifecycle.initialize({ mode: "keychain" });
+    const cred = await rt1.credentials.addCredential({
       name: "Rate Limited API",
       service: "custom",
       secretValue: "sk_rate_1234",
@@ -103,35 +107,66 @@ describe("Architecture Optimizations & Platform Abstractions", () => {
       },
     });
 
-    const okFetch: typeof fetch = async () => new Response("ok", { status: 200 });
-    const first = await vault1.executeWithEnclaveProxy({
-      credentialId: cred.id,
-      actor: "agent:1",
-      stepTitle: "Call 1",
-      method: "GET",
-      url: "https://api.example.com/v1/ping",
-      fetchImpl: okFetch,
-    });
+    const record1 = await rt1.credentials.getSealedRecordForAuthority(cred.id);
+    const first = await executeHttpProxy(
+      {
+        dekKey: rt1.lifecycle.requireUnlockedDek(),
+        record: record1,
+        audit: rt1.audit,
+        policy: {
+          evaluate: evaluatePolicy,
+          summarize: summarizePolicy,
+          consumeRateLimit: (id, limit, nowMs) =>
+            rt1.policy.rateLimitStore.consume(id, limit, nowMs),
+        },
+        defaultDnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
+        defaultPinnedFetch: async () => new Response("ok", { status: 200 }),
+      },
+      {
+        credentialId: cred.id,
+        actor: "agent:1",
+        stepTitle: "Call 1",
+        method: "GET",
+        url: "https://api.example.com/v1/ping",
+      }
+    );
     expect(first.allowed).toBe(true);
 
-    // Simulate process restart with a brand new EnclaveVault sharing the same PersistentRateLimitStore
-    const vault2 = new EnclaveVault(vaultStore, {
+    const rt2 = createAuthorityRuntime({
+      database: createMemoryAuthorityDatabase(sharedStore),
       keychain,
       argon2idParams: FAST_ARGON,
-      rateLimitStore: new PersistentRateLimitStore(rateStore),
+      dnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
+      pinnedFetch: async () => new Response("ok", { status: 200 }),
     });
-    await vault2.unlock();
-    const second = await vault2.executeWithEnclaveProxy({
-      credentialId: cred.id,
-      actor: "agent:2",
-      stepTitle: "Call 2 after restart",
-      method: "GET",
-      url: "https://api.example.com/v1/ping",
-      fetchImpl: okFetch,
-    });
+    await rt2.lifecycle.unlock();
+    const record2 = await rt2.credentials.getSealedRecordForAuthority(cred.id);
+    const second = await executeHttpProxy(
+      {
+        dekKey: rt2.lifecycle.requireUnlockedDek(),
+        record: record2,
+        audit: rt2.audit,
+        policy: {
+          evaluate: evaluatePolicy,
+          summarize: summarizePolicy,
+          consumeRateLimit: (id, limit, nowMs) =>
+            rt2.policy.rateLimitStore.consume(id, limit, nowMs),
+        },
+        defaultDnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
+        defaultPinnedFetch: async () => new Response("ok", { status: 200 }),
+      },
+      {
+        credentialId: cred.id,
+        actor: "agent:2",
+        stepTitle: "Call 2 after restart",
+        method: "GET",
+        url: "https://api.example.com/v1/ping",
+      }
+    );
     expect(second.allowed).toBe(false);
     expect(second.statusCode).toBe(403);
     expect(second.denyReason).toContain("Rate Limit Exceeded");
+    expect(PersistentRateLimitStore).toBeDefined();
   });
 
   it("retries AuditLedger.append on VaultVersionConflictError and preserves valid hash chain", async () => {
@@ -159,10 +194,7 @@ describe("Architecture Optimizations & Platform Abstractions", () => {
         list.push(entry);
         await backing.setItem("entries", JSON.stringify(list));
       },
-      getSignerIdentity: async () => {
-        const { generateEnclaveSigningIdentity } = await import("../packages/vaultd/src/domain/crypto");
-        return generateEnclaveSigningIdentity();
-      },
+      getSignerIdentity: async () => generateEnclaveSigningIdentity(),
       clearEntries: async () => {
         await backing.removeItem("entries");
       },
@@ -195,7 +227,9 @@ describe("Architecture Optimizations & Platform Abstractions", () => {
     expect(createNodeKeychainProvider("linux")).toBeInstanceOf(LinuxSecretServiceProvider);
 
     if (process.platform === "darwin") {
-      expect((await new WindowsCredentialManagerProvider().checkAvailability()).available).toBe(false);
+      expect((await new WindowsCredentialManagerProvider().checkAvailability()).available).toBe(
+        false
+      );
       expect((await new LinuxSecretServiceProvider().checkAvailability()).available).toBe(false);
     }
   });

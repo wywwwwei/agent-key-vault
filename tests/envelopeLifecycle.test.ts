@@ -1,22 +1,18 @@
-import { describe, expect, it } from "vitest";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
-import { FileKeyValueStore } from "../packages/vaultd/src/infrastructure/fileStore";
-import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
+import { describe, expect, it } from "vitest";
+import { createAuthorityRuntime } from "../packages/vaultd/src/bootstrap";
 import {
-  LinuxSecretServiceStub,
-  WindowsCredentialManagerStub,
-} from "../packages/vaultd/src/infrastructure/nodeKeychain";
-import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
-import {
+  createFileAuthorityDatabase,
   InvalidMasterPasswordError,
+  MemoryKeychainProvider,
   VaultAlreadyInitializedError,
   VaultCorruptedError,
-  VaultEnvelopeV2,
+  type VaultEnvelopeV2,
   VaultLockedError,
-} from "../packages/vaultd/src/domain/types";
+} from "../packages/vaultd/src/infrastructure";
+import { executeCredentialWorkflow } from "../packages/vaultd/src/workflows";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 const FAST_SCRYPT = { N: 1024, r: 8, p: 1, dkLen: 32 };
@@ -28,14 +24,15 @@ describe("P0-02 Envelope Encryption, Keychain, Lock/Unlock & Recovery", () => {
       const filePath = join(dir, "vault.json");
       const copiedPath = join(dir, "copied-vault.json");
       const keychain = new MemoryKeychainProvider(true);
-      const vault = new EnclaveVault(new FileKeyValueStore(filePath), {
+      const rt = createAuthorityRuntime({
+        database: createFileAuthorityDatabase(filePath),
         keychain,
         argon2idParams: FAST_ARGON,
       });
 
-      await vault.initialize({ mode: "keychain" });
+      await rt.lifecycle.initialize({ mode: "keychain" });
       const secretPlain = "sk_live_TopSecretOfflineCopyTest_9911";
-      const added = await vault.addSecret({
+      const added = await rt.credentials.addCredential({
         name: "Prod API",
         service: "custom",
         secretValue: secretPlain,
@@ -54,40 +51,46 @@ describe("P0-02 Envelope Encryption, Keychain, Lock/Unlock & Recovery", () => {
       expect(parsed.secrets[0].ciphertextB64).toBeTruthy();
       expect(parsed.secrets[0].nonceB64).toBeTruthy();
 
-      // Simulate attacker copying vault.json to another machine without the macOS Keychain KEK
       copyFileSync(filePath, copiedPath);
-      const attackerVault = new EnclaveVault(new FileKeyValueStore(copiedPath), {
-        keychain: new MemoryKeychainProvider(true), // empty keychain on attacker machine
+      const attackerRt = createAuthorityRuntime({
+        database: createFileAuthorityDatabase(copiedPath),
+        keychain: new MemoryKeychainProvider(true),
       });
 
-      await expect(attackerVault.unlock()).rejects.toThrow(InvalidMasterPasswordError);
+      await expect(attackerRt.lifecycle.unlock()).rejects.toThrow(InvalidMasterPasswordError);
       await expect(
-        attackerVault.executeWithEnclaveProxy({
-          credentialId: added.id,
-          actor: "attacker",
-          stepTitle: "Try decrypt",
-          method: "GET",
-          url: "https://api.example.com/v1/data",
-        })
+        executeCredentialWorkflow(
+          {
+            kernel: attackerRt.kernel,
+            lifecycle: attackerRt.lifecycle,
+            credentials: attackerRt.credentials,
+            profiles: attackerRt.profiles,
+            execution: attackerRt.execution,
+          },
+          {
+            requestId: "req-attacker",
+            credentialId: added.id,
+            method: "GET",
+            url: "https://api.example.com/v1/data",
+          }
+        )
       ).rejects.toThrow(VaultLockedError);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("requires Master Password when system keychain is unavailable (Windows/Linux stubs)", async () => {
-    const winAvail = await new WindowsCredentialManagerStub().checkAvailability();
-    const linuxAvail = await new LinuxSecretServiceStub().checkAvailability();
-    expect(winAvail.available).toBe(false);
-    expect(linuxAvail.available).toBe(false);
+  it("requires Master Password when system keychain is unavailable", async () => {
+    const unavailableKc = new MemoryKeychainProvider(false);
+    expect((await unavailableKc.checkAvailability()).available).toBe(false);
 
-    const vault = new EnclaveVault(createMemoryStore(), {
-      keychain: new LinuxSecretServiceStub(),
+    const rt = createAuthorityRuntime({
+      keychain: unavailableKc,
       argon2idParams: FAST_ARGON,
     });
 
-    await expect(vault.initialize({ mode: "keychain" })).rejects.toThrow();
-    const status = await vault.initialize({
+    await expect(rt.lifecycle.initialize({ mode: "keychain" })).rejects.toThrow();
+    const status = await rt.lifecycle.initialize({
       mode: "password",
       masterPassword: "strong-password-99",
     });
@@ -100,55 +103,62 @@ describe("P0-02 Envelope Encryption, Keychain, Lock/Unlock & Recovery", () => {
       const dir = mkdtempSync(join(tmpdir(), `vault-pw-${kdfAlgorithm}-`));
       try {
         const filePath = join(dir, "vault.json");
-        const vault = new EnclaveVault(new FileKeyValueStore(filePath), {
+        let seenHeader = "";
+        const rt = createAuthorityRuntime({
+          database: createFileAuthorityDatabase(filePath),
           keychain: new MemoryKeychainProvider(false),
           argon2idParams: FAST_ARGON,
           scryptParams: FAST_SCRYPT,
+          dnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
+          pinnedFetch: async (_u, init) => {
+            seenHeader = (init?.headers as Record<string, string>).Authorization;
+            return new Response("{}", { status: 200 });
+          },
         });
 
-        await vault.initialize({
+        await rt.lifecycle.initialize({
           mode: "password",
           masterPassword: "correct-horse-battery",
           kdfAlgorithm,
         });
-        const added = await vault.addSecret({
+        const added = await rt.credentials.addCredential({
           name: "Key",
           service: "custom",
           secretValue: "secret_abc_7777",
         });
 
         const snapshotBeforeWrongPw = readFileSync(filePath, "utf8");
-        vault.lock();
+        rt.lifecycle.lock();
 
-        // Wrong password must fail AND leave vault.json untouched
-        await expect(vault.unlock("wrong-password-000")).rejects.toThrow(
+        await expect(rt.lifecycle.unlock("wrong-password-000")).rejects.toThrow(
           InvalidMasterPasswordError
         );
         expect(readFileSync(filePath, "utf8")).toBe(snapshotBeforeWrongPw);
-        expect(vault.isLocked()).toBe(true);
+        expect(rt.lifecycle.isLocked()).toBe(true);
 
-        // Cannot re-initialize over an existing vault
         await expect(
-          vault.initialize({ mode: "password", masterPassword: "overwrite-attempt" })
+          rt.lifecycle.initialize({ mode: "password", masterPassword: "overwrite-attempt" })
         ).rejects.toThrow(VaultAlreadyInitializedError);
 
-        // Correct password unlocks cleanly
-        await vault.unlock("correct-horse-battery");
-        expect(vault.isLocked()).toBe(false);
+        await rt.lifecycle.unlock("correct-horse-battery");
+        expect(rt.lifecycle.isLocked()).toBe(false);
 
-        let seenHeader = "";
-        const res = await vault.executeWithEnclaveProxy({
-          credentialId: added.id,
-          actor: "test",
-          stepTitle: "GET",
-          method: "GET",
-          url: "https://api.example.com/v1/ok",
-          fetchImpl: async (_u, init) => {
-            seenHeader = (init?.headers as Record<string, string>).Authorization;
-            return new Response("{}", { status: 200 });
+        const res = await executeCredentialWorkflow(
+          {
+            kernel: rt.kernel,
+            lifecycle: rt.lifecycle,
+            credentials: rt.credentials,
+            profiles: rt.profiles,
+            execution: rt.execution,
           },
-        });
-        expect(res.allowed).toBe(true);
+          {
+            requestId: "req-unlock-ok",
+            credentialId: added.id,
+            method: "GET",
+            url: "https://api.example.com/v1/ok",
+          }
+        );
+        expect(res.headers?.["x-akv-allowed"]).toBe("true");
         expect(seenHeader).toBe("Bearer secret_abc_7777");
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -160,16 +170,23 @@ describe("P0-02 Envelope Encryption, Keychain, Lock/Unlock & Recovery", () => {
     const dir = mkdtempSync(join(tmpdir(), "vault-passwd-"));
     try {
       const filePath = join(dir, "vault.json");
-      const vault = new EnclaveVault(new FileKeyValueStore(filePath), {
+      let seenHeader = "";
+      const rt = createAuthorityRuntime({
+        database: createFileAuthorityDatabase(filePath),
         keychain: new MemoryKeychainProvider(false),
         argon2idParams: FAST_ARGON,
+        dnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
+        pinnedFetch: async (_u, init) => {
+          seenHeader = (init?.headers as Record<string, string>).Authorization;
+          return new Response("{}", { status: 200 });
+        },
       });
 
-      await vault.initialize({
+      await rt.lifecycle.initialize({
         mode: "password",
         masterPassword: "initial-password-1",
       });
-      const added = await vault.addSecret({
+      const added = await rt.credentials.addCredential({
         name: "S1",
         service: "custom",
         secretValue: "secret_value_unchanged_5555",
@@ -180,37 +197,38 @@ describe("P0-02 Envelope Encryption, Keychain, Lock/Unlock & Recovery", () => {
       const beforeSecretNonce = beforeEnv.secrets[0].nonceB64;
       const beforeWrappedDek = beforeEnv.wrappedDek.ciphertextB64;
 
-      // Wrong current password must fail without modifying vault
       await expect(
-        vault.changeMasterPassword("wrong-old-pw", "new-password-2")
+        rt.lifecycle.changeMasterPassword("wrong-old-pw", "new-password-2")
       ).rejects.toThrow(InvalidMasterPasswordError);
 
-      await vault.changeMasterPassword("initial-password-1", "new-password-2");
+      await rt.lifecycle.changeMasterPassword("initial-password-1", "new-password-2");
 
       const afterEnv = JSON.parse(readFileSync(filePath, "utf8")) as VaultEnvelopeV2;
       expect(afterEnv.wrappedDek.ciphertextB64).not.toBe(beforeWrappedDek);
-      // Verify secrets were NOT re-encrypted
       expect(afterEnv.secrets[0].ciphertextB64).toBe(beforeSecretCiphertext);
       expect(afterEnv.secrets[0].nonceB64).toBe(beforeSecretNonce);
 
-      vault.lock();
-      await expect(vault.unlock("initial-password-1")).rejects.toThrow(
+      rt.lifecycle.lock();
+      await expect(rt.lifecycle.unlock("initial-password-1")).rejects.toThrow(
         InvalidMasterPasswordError
       );
-      await vault.unlock("new-password-2");
+      await rt.lifecycle.unlock("new-password-2");
 
-      let seenHeader = "";
-      await vault.executeWithEnclaveProxy({
-        credentialId: added.id,
-        actor: "test",
-        stepTitle: "GET",
-        method: "GET",
-        url: "https://api.example.com/v1/check",
-        fetchImpl: async (_u, init) => {
-          seenHeader = (init?.headers as Record<string, string>).Authorization;
-          return new Response("{}", { status: 200 });
+      await executeCredentialWorkflow(
+        {
+          kernel: rt.kernel,
+          lifecycle: rt.lifecycle,
+          credentials: rt.credentials,
+          profiles: rt.profiles,
+          execution: rt.execution,
         },
-      });
+        {
+          requestId: "req-after-passwd",
+          credentialId: added.id,
+          method: "GET",
+          url: "https://api.example.com/v1/check",
+        }
+      );
       expect(seenHeader).toBe("Bearer secret_value_unchanged_5555");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -221,45 +239,55 @@ describe("P0-02 Envelope Encryption, Keychain, Lock/Unlock & Recovery", () => {
     const dir = mkdtempSync(join(tmpdir(), "vault-rotate-"));
     try {
       const filePath = join(dir, "vault.json");
-      const vault = new EnclaveVault(new FileKeyValueStore(filePath), {
+      const rt = createAuthorityRuntime({
+        database: createFileAuthorityDatabase(filePath),
         keychain: new MemoryKeychainProvider(false),
         argon2idParams: FAST_ARGON,
       });
 
-      await vault.initialize({ mode: "password", masterPassword: "master-pw-rotate" });
-      const added = await vault.addSecret({
+      await rt.lifecycle.initialize({ mode: "password", masterPassword: "master-pw-rotate" });
+      const added = await rt.credentials.addCredential({
         name: "S1",
         service: "custom",
         secretValue: "secret_for_rotation_3344",
       });
 
       const beforeEnv = JSON.parse(readFileSync(filePath, "utf8")) as VaultEnvelopeV2;
-      await vault.rotateDek("master-pw-rotate");
+      await rt.lifecycle.rotateDek("master-pw-rotate");
       const afterEnv = JSON.parse(readFileSync(filePath, "utf8")) as VaultEnvelopeV2;
 
       expect(afterEnv.wrappedDek.ciphertextB64).not.toBe(beforeEnv.wrappedDek.ciphertextB64);
       expect(afterEnv.secrets[0].ciphertextB64).not.toBe(beforeEnv.secrets[0].ciphertextB64);
       expect(afterEnv.secrets[0].nonceB64).not.toBe(beforeEnv.secrets[0].nonceB64);
 
-      // Re-unlock from disk and verify secret still decrypts accurately
-      const freshVault = new EnclaveVault(new FileKeyValueStore(filePath), {
+      let seenHeader = "";
+      const freshRt = createAuthorityRuntime({
+        database: createFileAuthorityDatabase(filePath),
         keychain: new MemoryKeychainProvider(false),
         argon2idParams: FAST_ARGON,
-      });
-      await freshVault.unlock("master-pw-rotate");
-
-      let seenHeader = "";
-      await freshVault.executeWithEnclaveProxy({
-        credentialId: added.id,
-        actor: "test",
-        stepTitle: "GET",
-        method: "GET",
-        url: "https://api.example.com/v1/ok",
-        fetchImpl: async (_u, init) => {
+        dnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
+        pinnedFetch: async (_u, init) => {
           seenHeader = (init?.headers as Record<string, string>).Authorization;
           return new Response("{}", { status: 200 });
         },
       });
+      await freshRt.lifecycle.unlock("master-pw-rotate");
+
+      await executeCredentialWorkflow(
+        {
+          kernel: freshRt.kernel,
+          lifecycle: freshRt.lifecycle,
+          credentials: freshRt.credentials,
+          profiles: freshRt.profiles,
+          execution: freshRt.execution,
+        },
+        {
+          requestId: "req-after-rotate",
+          credentialId: added.id,
+          method: "GET",
+          url: "https://api.example.com/v1/ok",
+        }
+      );
       expect(seenHeader).toBe("Bearer secret_for_rotation_3344");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -270,22 +298,23 @@ describe("P0-02 Envelope Encryption, Keychain, Lock/Unlock & Recovery", () => {
     const dir = mkdtempSync(join(tmpdir(), "vault-idle-corrupt-"));
     try {
       const filePath = join(dir, "vault.json");
-      const vault = new EnclaveVault(new FileKeyValueStore(filePath), {
+      const rt = createAuthorityRuntime({
+        database: createFileAuthorityDatabase(filePath),
         keychain: new MemoryKeychainProvider(true),
         idleTimeoutMs: 40,
       });
-      await vault.initialize({ mode: "keychain" });
-      expect(vault.isLocked()).toBe(false);
+      await rt.lifecycle.initialize({ mode: "keychain" });
+      expect(rt.lifecycle.isLocked()).toBe(false);
 
       await new Promise((r) => setTimeout(r, 80));
-      expect(vault.isLocked()).toBe(true);
+      expect(rt.lifecycle.isLocked()).toBe(true);
 
-      // Simulate truncated / interrupted JSON write corruption
       writeFileSync(filePath, "{ truncated-json", "utf8");
-      const brokenVault = new EnclaveVault(new FileKeyValueStore(filePath), {
+      const brokenRt = createAuthorityRuntime({
+        database: createFileAuthorityDatabase(filePath),
         keychain: new MemoryKeychainProvider(true),
       });
-      await expect(brokenVault.unlock()).rejects.toThrow(VaultCorruptedError);
+      await expect(brokenRt.lifecycle.unlock()).rejects.toThrow(VaultCorruptedError);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

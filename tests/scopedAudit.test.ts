@@ -1,14 +1,10 @@
-import { describe, expect, it } from "vitest";
 import * as http from "node:http";
-import { VaultdClientTransport as RemoteIsolatedProxyBackend } from "../packages/clients/shared/vaultdClientTransport";
+import { describe, expect, it } from "vitest";
+import type { CredentialPolicy } from "@agent-key-vault/client-vaultd-api";
 import { handleMcpMessage } from "../packages/clients/mcp/handler";
-import { createIsolatedDaemonHandler } from "../packages/vaultd/src/api/server";
-import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
-import { createDefaultProfileRouter } from "../packages/vaultd/src/bootstrap/daemonMain";
-import { TokenSessionManager } from "../packages/vaultd/src/domain/tokenSessions";
-import type { CredentialPolicy } from "../packages/vaultd/src/domain/types";
-import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
-import { VaultBackendRegistry } from "../packages/vaultd/src/profiles/vaultBackend";
+import { VaultdClientTransport } from "../packages/clients/shared/vaultdClientTransport";
+import { createAuthorityRuntime } from "../packages/vaultd/src/bootstrap";
+import { createGatewayHandler } from "../packages/vaultd/src/gateway";
 
 const POLICY: CredentialPolicy = {
   flags: {
@@ -27,21 +23,15 @@ const POLICY: CredentialPolicy = {
 
 describe("Caller-Scoped Audit & Cursor Pagination (U06 / M03)", () => {
   it("restricts /v1/audit to Admin with cursor pagination while /v1/audit/self isolates each Agent caller and powers MCP", async () => {
-    const vault = new EnclaveVault(createMemoryStore());
-    await vault.initialize({ masterPassword: "ScopedAuditTestPassword#2026" });
-
-    const registry = new VaultBackendRegistry(vault);
-    const profileRouter = createDefaultProfileRouter(vault, registry);
-    const tokenManager = new TokenSessionManager();
-
-    const handler = createIsolatedDaemonHandler({
-      vault,
-      registry,
-      profileRouter,
-      tokenManager,
+    const rt = createAuthorityRuntime({
       authorityId: "auth-scoped-audit",
       adminToken: "adm_scoped_001",
       agentToken: "agt_default_001",
+    });
+    await rt.lifecycle.initialize({ masterPassword: "ScopedAuditTestPassword#2026" });
+
+    const handler = createGatewayHandler({
+      core: rt.coreTransport,
     });
 
     const server = http.createServer((req, res) => void handler(req, res));
@@ -50,7 +40,7 @@ describe("Caller-Scoped Audit & Cursor Pagination (U06 / M03)", () => {
     const baseUrl = `http://127.0.0.1:${port}`;
 
     try {
-      const cred = await vault.addSecret({
+      const cred = await rt.credentials.addCredential({
         name: "GitHub Scoped",
         service: "github",
         secretValue: "ghp_scoped_audit_secret_1234",
@@ -73,7 +63,6 @@ describe("Caller-Scoped Audit & Cursor Pagination (U06 / M03)", () => {
         })
       ).json()) as { token: string; session: { sessionId: string } };
 
-      // Agent Alpha executes twice, Agent Beta executes once
       for (const target of [
         { token: tokA.token, url: "https://api.github.com/repos/alpha/1" },
         { token: tokA.token, url: "https://api.github.com/repos/alpha/2" },
@@ -92,13 +81,11 @@ describe("Caller-Scoped Audit & Cursor Pagination (U06 / M03)", () => {
         expect(res.status).toBe(200);
       }
 
-      // Agent token STILL cannot read full Admin /v1/audit
       const forbiddenFull = await fetch(`${baseUrl}/v1/audit`, {
         headers: { Authorization: `Bearer ${tokA.token}` },
       });
       expect(forbiddenFull.status).toBe(403);
 
-      // Agent Alpha /v1/audit/self returns ONLY Alpha's entries (never Beta or VAULT_SEAL)
       const alphaSelf = (await (
         await fetch(`${baseUrl}/v1/audit/self`, {
           headers: { Authorization: `Bearer ${tokA.token}` },
@@ -108,8 +95,7 @@ describe("Caller-Scoped Audit & Cursor Pagination (U06 / M03)", () => {
       expect(alphaSelf.entries.every((e) => e.actor === "agent:agent-alpha")).toBe(true);
       expect(alphaSelf.entries.some((e) => e.actor === "agent:agent-beta")).toBe(false);
 
-      // MCP vault_audit_recent works with Agent token cleanly via /v1/audit/self
-      const mcpRemote = new RemoteIsolatedProxyBackend({ baseUrl, token: tokB.token });
+      const mcpRemote = new VaultdClientTransport({ baseUrl, token: tokB.token });
       const mcpResp = await handleMcpMessage(
         {
           jsonrpc: "2.0",
@@ -126,7 +112,6 @@ describe("Caller-Scoped Audit & Cursor Pagination (U06 / M03)", () => {
       expect(mcpPayload.recentEntries.length).toBeGreaterThanOrEqual(2);
       expect(mcpPayload.recentEntries.every((e) => e.actor === "agent:agent-beta")).toBe(true);
 
-      // Admin cursor pagination returns distinct slices across pages
       const page1 = (await (
         await fetch(`${baseUrl}/v1/audit?limit=3`, {
           headers: { Authorization: "Bearer adm_scoped_001" },

@@ -1,0 +1,65 @@
+# Agent Key Vault — Vertical Module Ownership & Exclusive State Ledger
+
+version: 1
+
+modules:
+  kernel:
+    publicEntry: packages/vaultd/src/kernel/authorityKernel.ts
+    ownedState: [ExecutionPermit, MigrationLease, IdempotencyRecord]
+    allowedImports: [node:*, packages/vaultd/src/kernel/*]
+
+  identity:
+    publicEntry: packages/vaultd/src/modules/identity/index.ts
+    ownedStores: [AuthorityDatabase.sessionStore]
+    ownedTables: [TokenSessionRecord]
+    allowedImports: [node:crypto, @agent-key-vault/client-vaultd-api, packages/vaultd/src/infrastructure/*]
+
+  lifecycle:
+    publicEntry: packages/vaultd/src/modules/lifecycle/index.ts
+    ownedStores: [AuthorityDatabase.envelopeStore(header)]
+    ownedFields: [kdf, wrappedDek, dekKey, signingIdentity, idleTimer]
+    allowedImports: ["@agent-key-vault/client-vaultd-api", "packages/vaultd/src/infrastructure/*", "packages/vaultd/src/kernel/*"]
+
+  credentials:
+    publicEntry: packages/vaultd/src/modules/credentials/index.ts
+    ownedStores: [AuthorityDatabase.envelopeStore(secrets)]
+    ownedFields: [SealedSecretRecord, CredentialBindingV2]
+    allowedImports: ["@agent-key-vault/client-vaultd-api", "packages/vaultd/src/infrastructure/*"]
+
+  policy:
+    publicEntry: packages/vaultd/src/modules/policy/index.ts
+    ownedStores: [AuthorityDatabase.rateLimitStore]
+    ownedTables: [RateLimitWindow]
+    allowedImports: ["@agent-key-vault/client-vaultd-api", "packages/vaultd/src/infrastructure/*"]
+
+  execution:
+    publicEntry: packages/vaultd/src/modules/execution/index.ts
+    ownedStores: [ExecutionRepository]
+    ownedTables: [ExecutionRecord]
+    allowedImports: ["@agent-key-vault/client-vaultd-api", "@agent-key-vault/profile-spi", "packages/vaultd/src/infrastructure/*", "packages/vaultd/src/kernel/*"]
+
+  audit:
+    publicEntry: packages/vaultd/src/modules/audit/index.ts
+    ownedStores: [AuthorityDatabase.auditStore]
+    ownedTables: [AuditEntry, AuditCheckpoint]
+    allowedImports: ["@agent-key-vault/client-vaultd-api", "@agent-key-vault/profile-spi", "packages/vaultd/src/infrastructure/*"]
+
+  profiles:
+    publicEntry: packages/vaultd/src/modules/profiles/index.ts
+    ownedStores: [ProfileRepository]
+    ownedTables: [ProfileDescriptorRecord]
+    allowedImports: ["@agent-key-vault/client-vaultd-api", "@agent-key-vault/profile-spi", "packages/vaultd/src/infrastructure/*"]
+
+  migration:
+    publicEntry: packages/vaultd/src/modules/migration/index.ts
+    ownedStores: [AuthorityDatabase.migrationStore]
+    ownedTables: [MigrationPlanRecord]
+    allowedImports: ["@agent-key-vault/client-vaultd-api", "@agent-key-vault/profile-spi", "packages/vaultd/src/infrastructure/*", "packages/vaultd/src/kernel/*"]
+
+boundaries:
+  gateway:
+    root: packages/vaultd/src/gateway
+    forbiddenImports: [modules, workflows, kernel, infrastructure, profiles, "@agent-key-vault/profile-", "@terminal3/"]
+  runtime:
+    root: packages/vaultd/src/runtime
+    forbiddenImports: [fileEnvelopeStore, authorityDatabase, modules/lifecycle, modules/credentials, modules/audit]

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
-import { ResponseTooLargeError } from "../packages/vaultd/src/domain/ssrfGuard";
-import type { CredentialPolicy } from "../packages/vaultd/src/domain/types";
-import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
+import type { CredentialPolicy } from "@agent-key-vault/client-vaultd-api";
+import { createAuthorityRuntime } from "../packages/vaultd/src/bootstrap";
+import { ResponseTooLargeError } from "../packages/vaultd/src/infrastructure/networkTypes";
+import { executeHttpProxy } from "../packages/vaultd/src/modules/execution";
+import { evaluatePolicy, summarizePolicy } from "../packages/vaultd/src/modules/policy";
 
 const POLICY: CredentialPolicy = {
   flags: {
@@ -21,21 +22,29 @@ const POLICY: CredentialPolicy = {
 
 describe("Audit Single-Terminal State Machine & Recovery (U04)", () => {
   it("links every post-intent terminal (DENIED / FAILED / UNKNOWN) via intentSeq and prevents spurious UNKNOWN on recovery", async () => {
-    const store = createMemoryStore();
-    const vault = new EnclaveVault(store, {
+    const rt = createAuthorityRuntime({
       dnsResolver: async () => [{ address: "140.82.121.6", family: 4 }],
     });
-    await vault.initialize({ masterPassword: "AuditStateMachinePass#2026" });
+    await rt.lifecycle.initialize({ masterPassword: "AuditStateMachinePass#2026" });
 
-    const cred = await vault.addSecret({
+    const cred = await rt.credentials.addCredential({
       name: "GitHub Audit",
       service: "github",
       secretValue: "ghp_audit_state_machine_1234",
       policy: POLICY,
     });
+    const dekKey = rt.lifecycle.requireUnlockedDek();
+    const record = await rt.credentials.getSealedRecordForAuthority(cred.id);
 
-    // 1. Redirect blocked -> post-intent DENIED
-    const redirectRes = await vault.executeWithEnclaveProxy({
+    const execCtx = {
+      dekKey,
+      record,
+      audit: rt.audit,
+      policy: { evaluate: evaluatePolicy, summarize: summarizePolicy },
+      defaultDnsResolver: async () => [{ address: "140.82.121.6", family: 4 as const }],
+    };
+
+    const redirectRes = await executeHttpProxy(execCtx, {
       credentialId: cred.id,
       actor: "agent:test",
       stepTitle: "Redirect blocked",
@@ -52,8 +61,7 @@ describe("Audit Single-Terminal State Machine & Recovery (U04)", () => {
     expect(redirectRes.outcome).toBe("denied");
     expect(redirectRes.sent).toBe(true);
 
-    // 2. Upstream timeout -> post-intent UNKNOWN (504)
-    const timeoutRes = await vault.executeWithEnclaveProxy({
+    const timeoutRes = await executeHttpProxy(execCtx, {
       credentialId: cred.id,
       actor: "agent:test",
       stepTitle: "Timeout",
@@ -70,8 +78,7 @@ describe("Audit Single-Terminal State Machine & Recovery (U04)", () => {
     expect(timeoutRes.statusCode).toBe(504);
     expect(timeoutRes.outcome).toBe("unknown");
 
-    // 3. Response too large -> post-intent FAILED (502)
-    const oversizedRes = await vault.executeWithEnclaveProxy({
+    const oversizedRes = await executeHttpProxy(execCtx, {
       credentialId: cred.id,
       actor: "agent:test",
       stepTitle: "Oversized",
@@ -85,31 +92,31 @@ describe("Audit Single-Terminal State Machine & Recovery (U04)", () => {
     expect(oversizedRes.statusCode).toBe(502);
     expect(oversizedRes.outcome).toBe("failed-after-send");
 
-    // Every REQUEST_INTENT must have exactly one terminal with matching intentSeq
-    const entries = await vault.ledger.getEntries();
+    const entries = (await rt.audit.queryAdminPage()).entries;
     const intents = entries.filter((e) => e.phase === "REQUEST_INTENT");
     expect(intents).toHaveLength(3);
     for (const intent of intents) {
       const terminals = entries.filter(
         (e) =>
           e.intentSeq === intent.seq &&
-          (e.phase === "COMPLETED" || e.phase === "DENIED" || e.phase === "FAILED" || e.phase === "UNKNOWN")
+          (e.phase === "COMPLETED" ||
+            e.phase === "DENIED" ||
+            e.phase === "FAILED" ||
+            e.phase === "UNKNOWN")
       );
       expect(terminals).toHaveLength(1);
     }
 
-    // Recovery must produce ZERO additional UNKNOWN records
-    const recovered = await vault.ledger.recoverDanglingIntents();
+    const recovered = await rt.audit.recoverDanglingIntents();
     expect(recovered).toHaveLength(0);
-    expect((await vault.ledger.verifyChain()).valid).toBe(true);
+    expect((await rt.audit.verifyChain()).valid).toBe(true);
   });
 
   it("recovers a genuine crash-dangling intent exactly once and ignores it on subsequent runs", async () => {
-    const store = createMemoryStore();
-    const vault = new EnclaveVault(store);
-    await vault.initialize({ masterPassword: "CrashRecoveryIdempotent#2026" });
+    const rt = createAuthorityRuntime();
+    await rt.lifecycle.initialize({ masterPassword: "CrashRecoveryIdempotent#2026" });
 
-    const intent = await vault.ledger.append({
+    const intent = await rt.audit.append({
       executionMode: "local-vault",
       actor: "agent:worker",
       credentialId: "cred-1",
@@ -124,12 +131,12 @@ describe("Audit Single-Terminal State Machine & Recovery (U04)", () => {
       requestPayloadForDigest: { step: "crash" },
     });
 
-    const first = await vault.ledger.recoverDanglingIntents();
+    const first = await rt.audit.recoverDanglingIntents();
     expect(first).toHaveLength(1);
     expect(first[0].phase).toBe("UNKNOWN");
     expect(first[0].intentSeq).toBe(intent.seq);
 
-    const second = await vault.ledger.recoverDanglingIntents();
+    const second = await rt.audit.recoverDanglingIntents();
     expect(second).toHaveLength(0);
   });
 });

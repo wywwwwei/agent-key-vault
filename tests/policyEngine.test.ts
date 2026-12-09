@@ -3,7 +3,7 @@ import {
   clearRateLimitWindow,
   defaultPolicyForService,
   evaluatePolicy,
-} from "../packages/vaultd/src/domain/policyEngine";
+} from "../packages/vaultd/src/modules/policy";
 
 describe("PolicyEngine", () => {
   beforeEach(() => {

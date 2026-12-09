@@ -1,14 +1,12 @@
 import { spawn } from "node:child_process";
-import * as http from "node:http";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import * as http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
-import { expandTildePath } from "../packages/vaultd/src/infrastructure/fileStore";
-import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
-import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
-import { createIsolatedDaemonHandler } from "../packages/vaultd/src/api/server";
+import { createAuthorityRuntime } from "../packages/vaultd/src/bootstrap";
+import { createGatewayHandler } from "../packages/vaultd/src/gateway";
+import { expandTildePath, MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure";
 
 const FAST_ARGON = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
@@ -24,14 +22,15 @@ describe("UI-P0-01, A06, N09 & UI-P0-08: Daemon Lifecycle & HTTP Security Bounda
   });
 
   it("A06 & N09: enforces loopback Host, Origin, Cross-Site, Preflight, and Bearer Auth on daemon HTTP boundary", async () => {
-    const vault = new EnclaveVault(createMemoryStore(), {
+    const rt = createAuthorityRuntime({
       keychain: new MemoryKeychainProvider(true),
       argon2idParams: FAST_ARGON,
-    });
-    const handler = createIsolatedDaemonHandler({
-      vault,
       adminToken: "adm_sec_test_1234567890",
       agentToken: "agt_sec_test_1234567890",
+    });
+    const handler = createGatewayHandler({
+      core: rt.coreTransport,
+      loopbackAdminToken: "adm_sec_test_1234567890",
       injectLoopbackAdminToken: true,
     });
     const server = http.createServer((req, res) => void handler(req, res));
@@ -40,11 +39,9 @@ describe("UI-P0-01, A06, N09 & UI-P0-08: Daemon Lifecycle & HTTP Security Bounda
     const baseUrl = `http://127.0.0.1:${port}`;
 
     try {
-      // 1. Unauthenticated protected route rejected with 401
       const unauth = await fetch(`${baseUrl}/v1/status`);
       expect(unauth.status).toBe(401);
 
-      // 2. Foreign Origin rejected with 403 and no CORS allow header
       const badOrigin = await fetch(`${baseUrl}/v1/status`, {
         headers: {
           Authorization: "Bearer adm_sec_test_1234567890",
@@ -54,7 +51,6 @@ describe("UI-P0-01, A06, N09 & UI-P0-08: Daemon Lifecycle & HTTP Security Bounda
       expect(badOrigin.status).toBe(403);
       expect(badOrigin.headers.get("access-control-allow-origin")).toBeNull();
 
-      // 3. Cross-site Sec-Fetch-Site rejected with 403
       const crossSite = await fetch(`${baseUrl}/v1/status`, {
         headers: {
           Authorization: "Bearer adm_sec_test_1234567890",
@@ -63,7 +59,6 @@ describe("UI-P0-01, A06, N09 & UI-P0-08: Daemon Lifecycle & HTTP Security Bounda
       });
       expect(crossSite.status).toBe(403);
 
-      // 4. OPTIONS preflight from untrusted Origin rejected with 403 and no CORS allow header
       const badPreflight = await fetch(`${baseUrl}/v1/status`, {
         method: "OPTIONS",
         headers: { Origin: "https://evil.attacker.dev" },
@@ -71,7 +66,6 @@ describe("UI-P0-01, A06, N09 & UI-P0-08: Daemon Lifecycle & HTTP Security Bounda
       expect(badPreflight.status).toBe(403);
       expect(badPreflight.headers.get("access-control-allow-origin")).toBeNull();
 
-      // 5. Foreign Host header rejected with 403 (DNS rebinding host header attack)
       const badHostStatus = await new Promise<number>((resolveStatus, reject) => {
         const req = http.request(
           {
@@ -91,7 +85,6 @@ describe("UI-P0-01, A06, N09 & UI-P0-08: Daemon Lifecycle & HTTP Security Bounda
       });
       expect(badHostStatus).toBe(403);
 
-      // 6. UI-P0-08: ~ path expansion & /v1/setup/mcp returns absolute paths without Admin Token
       expect(expandTildePath("~/.agent-key-vault/vault.json")).toBe(
         join(homedir(), ".agent-key-vault", "vault.json")
       );
@@ -116,7 +109,6 @@ describe("UI-P0-01, A06, N09 & UI-P0-08: Daemon Lifecycle & HTTP Security Bounda
       return;
     }
 
-    // Reserve an ephemeral free port cleanly, then close it before spawning daemon
     const probe = http.createServer();
     await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
     const port = (probe.address() as { port: number }).port;

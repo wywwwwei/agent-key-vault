@@ -5,20 +5,20 @@ capabilities:
   - id: AR01..AR10
     owner: kernel
     commands: [IssueExecutionPermit, ExecuteCommand, VerifyInvariants]
-    invariants: [single-authority, single-use-permit, no-local-fallback]
-    tests: [tests/targetArchitecture.test.ts, tests/kernelAndWorkflows.test.ts]
+    invariants: [single-authority, single-use-permit, no-local-fallback, gateway-core-isolation, provider-host-isolation]
+    tests: [tests/targetArchitecture.test.ts, tests/kernelAndWorkflows.test.ts, tests/gatewayCoreIsolation.test.ts, tests/providerHostIsolation.test.ts, tests/clientContract.test.ts]
 
   - id: A01..A06
     owner: identity
     commands: [AuthenticateBearer, IssueSessionToken, RevokeToken, CheckHttpBoundary]
-    invariants: [fail-closed-auth, loopback-host-origin-guard, zero-plaintext-error]
-    tests: [tests/daemonSecurity.test.ts, tests/targetArchitecture.test.ts]
+    invariants: [fail-closed-auth, loopback-host-origin-guard, zero-plaintext-error, persisted-token-sessions]
+    tests: [tests/daemonSecurity.test.ts, tests/targetArchitecture.test.ts, tests/persistedTokenSessions.test.ts]
 
   - id: V01..V08
     owner: lifecycle
     commands: [InitializeVault, UnlockVault, LockAuthority, ChangeMasterPassword, RotateDek]
     invariants: [dek-zeroized-on-lock, permits-revoked-on-lock, no-corruption-on-bad-password]
-    tests: [tests/envelopeLifecycle.test.ts, tests/kernelAndWorkflows.test.ts]
+    tests: [tests/envelopeLifecycle.test.ts, tests/kernelAndWorkflows.test.ts, tests/fileStore.test.ts]
 
   - id: C01..C07
     owner: credentials
@@ -42,12 +42,12 @@ capabilities:
     owner: profiles
     commands: [RegisterProfile, VerifyProfileReady, SetDefaultProfile, HealthCheck]
     invariants: [no-remote-vaultd-loop, attestation-required-for-t3, no-global-backend-registry-bypass]
-    tests: [tests/remoteStorageProfile.test.ts, tests/targetArchitecture.test.ts]
+    tests: [tests/remoteStorageProfile.test.ts, tests/targetArchitecture.test.ts, tests/vaultBackend.test.ts]
 
   - id: L01..L04
     owner: lifecycle
-    commands: [LockAuthorityWorkflow, OfflineExclusiveLock]
-    invariants: [exclusive-offline-lock, atomic-lock-permit-revocation]
+    commands: [LockAuthorityWorkflow, PersistentAuthorityDatabase]
+    invariants: [exclusive-authority-transactions, atomic-lock-permit-revocation]
     tests: [tests/targetArchitecture.test.ts, tests/kernelAndWorkflows.test.ts]
 
   - id: M01..M04
@@ -60,7 +60,7 @@ capabilities:
     owner: profiles
     commands: [RouteByCredentialBinding, ProvisionRemoteCiphertext]
     invariants: [per-credential-binding-isolation, fail-closed-missing-profile]
-    tests: [tests/remoteStorageProfile.test.ts, tests/targetArchitecture.test.ts]
+    tests: [tests/remoteStorageProfile.test.ts, tests/targetArchitecture.test.ts, tests/vaultBackend.test.ts]
 
   - id: T01..T04
     owner: execution
