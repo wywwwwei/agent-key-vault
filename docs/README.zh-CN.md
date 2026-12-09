@@ -50,11 +50,10 @@ AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key�
 
 ```mermaid
 flowchart LR
-    Clients["packages/clients<br/>(Web / CLI / MCP / Shared)"] -->|"仅依赖契约"| ClientAPI["packages/client-vaultd-api<br/>(v1 DTO / 错误码 / Scope / 传输)"]
-    Vaultd["packages/vaultd<br/>(唯一权威控制守护进程)"] -->|"实现"| ClientAPI
-    Vaultd -->|"按凭据路由"| SPI["packages/profile-spi<br/>(v1 SPI + Contract Testkit)"]
-    Profiles["packages/profiles/*<br/>(local / remote-vaultd / t3 / template)"] -->|"实现"| SPI
-    Remote["profiles/remote-vaultd"] -->|"受控委托"| ClientAPI
+    Clients["packages/clients<br/>(Web / CLI / MCP / Shared)"] -->|"仅依赖契约"| ClientAPI["packages/client-vaultd-api<br/>(v1 DTO / 错误码 / Scope / Helpers)"]
+    Vaultd["packages/vaultd<br/>(唯一权威: Kernel + Workflows + 8 模块)"] -->|"实现"| ClientAPI
+    Vaultd -->|"按凭据路由"| SPI["packages/profile-spi<br/>(v1 正交 Ports + SPI + Testkit)"]
+    Profiles["packages/profiles/*<br/>(local / remote-storage / t3 / template)"] -->|"实现"| SPI
     Vaultd -. "仅 vaultd/bootstrap 可装配具体 Profile" .-> Profiles
 ```
 
@@ -179,33 +178,39 @@ npm run build:all
 ## 项目结构
 
 ```text
+├── architecture/
+│   └── capabilities.yaml               # 机器校验的能力总账（Owner / 不变量 / 测试映射）
 ├── Dockerfile                      # Self-Hosted Isolated Proxy 守护进程容器镜像
 ├── docs/
 │   ├── README.zh-CN.md                 # 中文文档
 │   ├── SECURITY_EXCEPTIONS.md          # 有期限的依赖漏洞豁免登记表
 │   └── SECURITY_MODEL.md               # 正式安全模型、威胁边界矩阵与密码学限制说明
 ├── scripts/
-│   ├── checkArchitectureBoundaries.mjs # 五模块依赖边界检查脚本（check:arch）
+│   ├── checkArchitectureBoundaries.mjs # 五模块与 vaultd 内部模块边界检查脚本（check:arch）
+│   ├── checkCapabilityCoverage.mjs     # capabilities.yaml 覆盖率校验脚本
 │   └── securityCheck.mjs               # 零依赖 Secret 扫描与 SAST 静态分析脚本
 ├── packages/
-│   ├── clients/                        # 运行时模块 1：所有薄客户端（禁止在运行时越层导入 vaultd 内部实现）
+│   ├── clients/                        # 运行时模块 1：所有薄客户端（严格仅从 client-vaultd-api 导入契约）
 │   │   ├── shared/                     # remoteProxyBackend.ts 与共享客户端 API 适配
-│   │   ├── web/                        # 瘦身 Web 控制面板（App.tsx、hooks/、components/*）
+│   │   ├── web/                        # 瘦身 Web 控制面板（App.tsx、hooks/、components/*、i18n/）
 │   │   ├── cli/                        # vaultCli.ts（status, init, lock, unlock, passwd, rotate-dek）
-│   │   └── mcp/                        # Stdio MCP Server（server.ts、handler.ts）
-│   ├── client-vaultd-api/              # 契约边界 1：Client <-> vaultd（v1 DTO、错误码、Scope、传输契约）
+│   │   └── mcp/                        # Stdio MCP Server（server.ts、handler.ts + /v1/audit/self）
+│   ├── client-vaultd-api/              # 契约边界 1：Client <-> vaultd（v1 DTO、错误码、Scope、Helpers）
 │   ├── vaultd/src/                     # 运行时模块 2：唯一控制权威守护进程
 │   │   ├── bootstrap/                  # Profile 注册与守护进程装配入口
-│   │   ├── api/                        # server.ts（HTTP/HTTPS API 网关、Bearer 鉴权与前端托管）
+│   │   ├── kernel/                     # AuthorityKernel、UnitOfWork、CapabilityPermitIssuer、InvariantRegistry
+│   │   ├── workflows/                  # executeCredentialWorkflow、migrateCredentialWorkflow、lockAuthorityWorkflow
+│   │   ├── modules/                    # 8 个隔离能力域模块（identity/lifecycle/credentials/policy/execution/audit/profiles/migration）
+│   │   ├── api/                        # server.ts（HTTP/HTTPS 网关、Origin/Host 防护、Bearer 鉴权与 UI 托管）
 │   │   ├── application/                # enclaveVault.ts、vaultLifecycle.ts、httpProxyExecutor.ts、executionProvider.ts
 │   │   ├── domain/                     # types.ts、crypto.ts、policyEngine.ts、ssrfGuard.ts、auditLedger.ts、tokenSessions.ts、responseScrubber.ts
 │   │   ├── profiles/                   # profileRouter.ts（每凭据路由）、vaultBackend.ts、t3nAdapter.ts
 │   │   └── infrastructure/             # fileStore.ts、nodeKeychain.ts、nodeNetworkTransport.ts、keychainTypes.ts、storage.ts
-│   ├── profile-spi/                    # 契约边界 2：vaultd <-> Profile（v1 SPI 与 Contract Testkit）
-│   └── profiles/                       # 运行时模块 3：执行位置实现
+│   ├── profile-spi/                    # 契约边界 2：vaultd <-> Profile（正交 Port、v1 SPI 与 Testkit）
+│   └── profiles/                       # 运行时模块 3：执行与密文存储实现
 │       ├── local/                      # LocalProfileProvider
-│       ├── remote-vaultd/              # RemoteVaultdProfileProvider（含委托防循环与跳数限制）
+│       ├── remote-storage/             # RemoteCiphertextStoreProvider（纯密文 CAS 存储，不持有 KEK/DEK）
 │       ├── t3/                         # T3ProfileProvider + TEE 合约参考实现（contracts/vault-proxy）
 │       └── template/                   # 第三方 Profile SPI 脚手架模板
-└── tests/                              # Vitest 测试套件（12 个测试文件、53 个用例）
+└── tests/                              # Vitest 测试套件（19 个测试文件、65 个用例）
 ```

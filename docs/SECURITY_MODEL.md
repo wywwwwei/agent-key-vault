@@ -6,11 +6,11 @@ This document defines the exact security guarantees, trust boundaries, and non-g
 
 ## 1. Execution & Trust Modes
 
-Agent Key Vault separates **credential storage/execution** from **AI planning** via the `VaultBackend` abstraction (`src/core/vaultBackend.ts`). There are three distinct execution modes (`ExecutionMode`):
+Agent Key Vault separates **credential storage/execution** from **AI planning** inside the single authoritative `packages/vaultd` Kernel and the Profile SPI (`packages/profile-spi`). There are distinct execution modes (`ExecutionMode`):
 
 | Mode (`ExecutionMode`) | Where Secrets Are Stored & Unsealed | Hardware TEE? | Remote Attestation Verified? |
 | :--- | :--- | :--- | :--- |
-| **`local-vault`** *(Default)* | Local process/browser storage (`~/.agent-key-vault/vault.json`, `localStorage`, or `chrome.storage.local`) | **No** (software AES-256-GCM) | **No** |
+| **`local-vault`** *(Default)* | Local authoritative `vaultd` storage (`~/.agent-key-vault/vault.json`, or optional `remote-storage` ciphertext-only CAS without KEK/DEK) | **No** (software AES-256-GCM) | **No** |
 | **`t3-remote-unattested`** | Remote Terminal 3 node accessed without verified hardware quote (`unsafe_trust_server` fallback or plain API-key `discoverWhoami`) | **Unverified** (treated as standard remote TLS server) | **No** |
 | **`t3-hardware-tee`** | Remote Terminal 3 TEE cluster where `resolveTrustAnchor()` returned a pinned `TrustAnchor` and hardware quote verification (`verifyDkgAttestation` / verified `T3nClient.handshake()`) succeeded | **Yes** (Intel TDX / AMD SEV-SNP) | **Yes** |
 
@@ -29,7 +29,7 @@ Instead of blanket "zero plaintext" or "unbreakable" claims, Agent Key Vault pro
    - **Honest limit & Envelope Encryption**: Plaintext *does* exist transiently in the Vault proxy process memory while unlocked and during outbound `fetch` execution. On `vault lock` or idle auto-lock, application references to `CryptoKey` DEK / signing keys are cleared (`null`) and raw `Uint8Array` KEK/DEK byte buffers are overwritten (`zeroizeBytes`); due to JavaScript/WebCrypto runtime GC limits, physical memory scrubbing is best-effort rather than guaranteed. At rest in `local-vault` mode, secrets are encrypted with a random 256-bit **DEK** (AES-256-GCM, unique 12-byte nonce per secret), and the DEK is wrapped (`wrappedDek`) by a **KEK** stored in OS Keychain (macOS Keychain, Windows PasswordVault, or Linux Secret Service with active D-Bus) or derived from a Master Password (`>= 12` chars) via **Argon2id** (default) or **scrypt**. `vault.json` stores only ciphertexts, nonces, KDF salt/parameters, and `wrappedDek`—never the Master Password, KEK, or raw DEK. Audit entries are stored separately in `vault.json.audit.json`.
 
 2. **Policy Firewall Enforcement Before Secret Injection**
-   - `evaluatePolicy()` (`src/core/policyEngine.ts`) runs **before** any secret is unsealed:
+   - `evaluatePolicy()` (`packages/vaultd/src/domain/policyEngine.ts`) runs **before** any secret is unsealed (and `dryRun: true` hard-gates before unsealing, DNS lookup, or network send, returning `validated-not-sent` / `sent: false`):
      - **HTTPS Required**: Rejects `http://` targets (including localhost/loopback by default) and embedded URL credentials (`userinfo`).
      - **SSRF & DNS Guards (`ssrfGuard.ts` / `nodeNetworkTransport.ts`)**: Denies IPv4/IPv6 loopback (`127.0.0.0/8`, `::1`, `localhost`), RFC1918 private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Link-local (`169.254.0.0/16`, `fe80::/10`), IPv6 ULA (`fc00::/7`), CGNAT (`100.64.0.0/10`), and unconditionally blocks Cloud Metadata endpoints (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`, `metadata.google.internal`). Full Fail-Closed DNS resolution and IP-pinned TCP/TLS connections apply to **Node.js / MCP / Daemon (`vaultd`)** execution paths; browser/extension direct `fetch` cannot pin OS DNS sockets and should route execution through a trusted `vaultd` / Remote Proxy (`https://` required for non-loopback).
      - **Redirect, Size & Timeout Guards**: Automatic redirects are disabled (`redirect: "manual"`). When `followRedirects` is enabled, each hop (up to `maxRedirects = 5`) re-evaluates protocol/host/path/DNS, blocks `HTTPS -> HTTP` downgrades, and strips authentication headers on cross-origin redirects. Enforces request timeout (`15s`), max request body (`1 MiB`), and max response body (`2 MiB`).

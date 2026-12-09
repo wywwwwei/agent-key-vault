@@ -50,11 +50,10 @@ For the full threat analysis, see **[docs/SECURITY_MODEL.md](./docs/SECURITY_MOD
 
 ```mermaid
 flowchart LR
-    Clients["packages/clients<br/>(Web / CLI / MCP / Shared)"] -->|"depends on"| ClientAPI["packages/client-vaultd-api<br/>(v1 DTO / Errors / Scopes / Transport)"]
-    Vaultd["packages/vaultd<br/>(Single Authoritative Daemon)"] -->|"implements"| ClientAPI
-    Vaultd -->|"routes via"| SPI["packages/profile-spi<br/>(v1 SPI + Contract Testkit)"]
-    Profiles["packages/profiles/*<br/>(local / remote-vaultd / t3 / template)"] -->|"implements"| SPI
-    Remote["profiles/remote-vaultd"] -->|"delegates via"| ClientAPI
+    Clients["packages/clients<br/>(Web / CLI / MCP / Shared)"] -->|"strict contract import"| ClientAPI["packages/client-vaultd-api<br/>(v1 DTO / Errors / Scopes / Helpers)"]
+    Vaultd["packages/vaultd<br/>(Single Authority: Kernel + Workflows + 8 Modules)"] -->|"implements"| ClientAPI
+    Vaultd -->|"routes via"| SPI["packages/profile-spi<br/>(v1 Ports + SPI + Contract Testkit)"]
+    Profiles["packages/profiles/*<br/>(local / remote-storage / t3 / template)"] -->|"implements"| SPI
     Vaultd -. "only vaultd/bootstrap wires concrete profiles" .-> Profiles
 ```
 
@@ -179,33 +178,39 @@ npm run build:all
 ## Project Structure
 
 ```text
+├── architecture/
+│   └── capabilities.yaml               # Machine-checked capability matrix (owners, invariants, tests)
 ├── Dockerfile                      # Container image for Self-Hosted Isolated Proxy Daemon
 ├── docs/
 │   ├── README.zh-CN.md                 # Chinese documentation
 │   ├── SECURITY_EXCEPTIONS.md          # Time-bound dependency vulnerability exceptions register
 │   └── SECURITY_MODEL.md               # Formal threat model, scope matrix, and cryptographic limits
 ├── scripts/
-│   ├── checkArchitectureBoundaries.mjs # 5-module dependency boundary check (check:arch)
+│   ├── checkArchitectureBoundaries.mjs # 5-module & intra-vaultd module boundary check (check:arch)
+│   ├── checkCapabilityCoverage.mjs     # Capability coverage verification for architecture/capabilities.yaml
 │   └── securityCheck.mjs               # Zero-dependency Secret Scan & SAST static checks
 ├── packages/
-│   ├── clients/                        # Runtime Module 1: Thin clients (never import vaultd internals at runtime)
+│   ├── clients/                        # Runtime Module 1: Thin clients (strictly contract-only API imports)
 │   │   ├── shared/                     # remoteProxyBackend.ts & shared client API adapter
-│   │   ├── web/                        # Thin Web Control Plane (App.tsx, hooks/, components/*)
+│   │   ├── web/                        # Thin Web Control Plane (App.tsx, hooks/, components/*, i18n/)
 │   │   ├── cli/                        # vaultCli.ts (status, init, lock, unlock, passwd, rotate-dek)
-│   │   └── mcp/                        # Stdio MCP Server (server.ts, handler.ts)
-│   ├── client-vaultd-api/              # Contract Boundary 1: Client <-> vaultd (v1 DTO, errors, scopes, transport)
+│   │   └── mcp/                        # Stdio MCP Server (server.ts, handler.ts with /v1/audit/self)
+│   ├── client-vaultd-api/              # Contract Boundary 1: Client <-> vaultd (v1 DTO, errors, scopes, helpers)
 │   ├── vaultd/src/                     # Runtime Module 2: Single authoritative control daemon
 │   │   ├── bootstrap/                  # Profile registration & daemon startup wiring
-│   │   ├── api/                        # server.ts (HTTP/HTTPS API Gateway, Bearer auth & static UI hosting)
+│   │   ├── kernel/                     # AuthorityKernel, UnitOfWork, CapabilityPermitIssuer, InvariantRegistry
+│   │   ├── workflows/                  # executeCredentialWorkflow, migrateCredentialWorkflow, lockAuthorityWorkflow
+│   │   ├── modules/                    # 8 isolated capability owners (identity/lifecycle/credentials/policy/execution/audit/profiles/migration)
+│   │   ├── api/                        # server.ts (HTTP/HTTPS API Gateway, Origin/Host guard, Bearer auth & UI)
 │   │   ├── application/                # enclaveVault.ts, vaultLifecycle.ts, httpProxyExecutor.ts, executionProvider.ts
 │   │   ├── domain/                     # types.ts, crypto.ts, policyEngine.ts, ssrfGuard.ts, auditLedger.ts, tokenSessions.ts, responseScrubber.ts
 │   │   ├── profiles/                   # profileRouter.ts (per-credential routing), vaultBackend.ts, t3nAdapter.ts
 │   │   └── infrastructure/             # fileStore.ts, nodeKeychain.ts, nodeNetworkTransport.ts, keychainTypes.ts, storage.ts
-│   ├── profile-spi/                    # Contract Boundary 2: vaultd <-> Profile (v1 SPI & Contract Testkit)
-│   └── profiles/                       # Runtime Module 3: Execution location implementations
+│   ├── profile-spi/                    # Contract Boundary 2: vaultd <-> Profile (orthogonal Ports, v1 SPI & Testkit)
+│   └── profiles/                       # Runtime Module 3: Execution & ciphertext custody implementations
 │       ├── local/                      # LocalProfileProvider
-│       ├── remote-vaultd/              # RemoteVaultdProfileProvider (with delegation loop/hop checks)
+│       ├── remote-storage/             # RemoteCiphertextStoreProvider (encrypted CAS envelope store only; no KEK/DEK)
 │       ├── t3/                         # T3ProfileProvider + reference Wasmtime TEE contract (contracts/vault-proxy)
 │       └── template/                   # Third-party Profile SPI scaffold
-└── tests/                              # Vitest test suite (53 tests across 12 files)
+└── tests/                              # Vitest test suite (65 tests across 19 files)
 ```
