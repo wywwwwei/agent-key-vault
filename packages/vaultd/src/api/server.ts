@@ -501,12 +501,14 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
         const actorId =
           role === "admin"
             ? "owner:admin"
-            : options.agentId || "agent:scoped-token";
+            : options.agentId || `agent:${authSession.label || authSession.sessionId}`;
         const actorContext: ActorContext = {
           actorId,
-          sessionId: `${role}:${nowMs.toString(36)}`,
+          sessionId: authSession.sessionId,
+          tokenId: authSession.sessionId,
           scope: role,
-          issuedAtMs: nowMs,
+          issuedAtMs: authSession.createdAtMs,
+          expiresAtMs: authSession.expiresAtMs,
           callerMetadata: typeof body.actor === "string" ? body.actor : undefined,
         };
 
@@ -569,8 +571,11 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
 
         if (profileRouter) {
           const descriptor = await vault.getCredentialExecutionDescriptor(credentialId);
+          const idempotencyKey =
+            typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined;
           const spiResult = await profileRouter.executeForCredential(descriptor, {
             requestId,
+            idempotencyKey,
             credential: {
               credentialId: descriptor.id,
               placeholder: descriptor.placeholder,
@@ -583,6 +588,7 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
             body: execBody,
             timeoutMs: execTimeoutMs,
             dryRun: execDryRun,
+            actorContext,
             delegation:
               body.delegation && typeof body.delegation === "object"
                 ? (body.delegation as {
@@ -596,13 +602,40 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
           });
           const allowed = spiResult.headers?.["x-akv-allowed"] !== "false";
           const denyReason = spiResult.headers?.["x-akv-deny-reason"] || undefined;
+          const outcome =
+            spiResult.outcome ??
+            spiResult.evidence.outcome ??
+            (spiResult.headers?.["x-akv-outcome"] as
+              | "succeeded"
+              | "denied"
+              | "failed-before-send"
+              | "failed-after-send"
+              | "unknown"
+              | "validated-not-sent"
+              | undefined) ??
+            (allowed ? "succeeded" : "denied");
+          const sent =
+            spiResult.sent ??
+            spiResult.evidence.sent ??
+            (spiResult.headers?.["x-akv-sent"] !== undefined
+              ? spiResult.headers["x-akv-sent"] === "true"
+              : outcome === "succeeded");
           sendJson(res, 200, {
             ...meta,
             allowed,
             statusCode: spiResult.status,
             sanitizedBody: spiResult.body,
             denyReason,
-            evidence: spiResult.evidence,
+            outcome,
+            sent,
+            retryDisposition:
+              spiResult.retryDisposition ??
+              spiResult.headers?.["x-akv-retry-disposition"],
+            evidence: {
+              ...spiResult.evidence,
+              outcome,
+              sent,
+            },
             trace: {
               id: `trace_${nowMs}`,
               timestampMs: nowMs,
@@ -614,7 +647,12 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
               },
               enclaveVerdict: {
                 allowed,
-                ruleMatched: allowed ? "PROFILE_SPI_ALLOWED" : "PROFILE_SPI_DENIED",
+                ruleMatched:
+                  outcome === "validated-not-sent"
+                    ? "DRY_RUN_POLICY_VALIDATED"
+                    : allowed
+                    ? "PROFILE_SPI_ALLOWED"
+                    : "PROFILE_SPI_DENIED",
                 reason: denyReason,
                 method: execMethod,
                 host: (() => {
@@ -634,10 +672,12 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
               },
               sanitizedOutputPreview: spiResult.body.slice(0, 500),
               statusCode: spiResult.status,
+              outcome,
+              sent,
               latencyMs: Date.now() - nowMs,
               auditHash: spiResult.headers?.["x-akv-audit-hash"] || "",
               auditSeq: Number(spiResult.headers?.["x-akv-audit-seq"] || 0),
-              simulatedUpstream: Boolean(execDryRun),
+              simulatedUpstream: false,
             },
           });
           return;

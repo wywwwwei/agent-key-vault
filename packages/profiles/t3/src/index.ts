@@ -1,11 +1,13 @@
 import {
   ProfileSpiError,
+  type ExecutionOutcome,
   type ProfileCapabilities,
   type ProfileExecutionRequest,
   type ProfileExecutionResult,
   type ProfileHealth,
   type ProfileManifest,
   type ProfileProvider,
+  type RetryDisposition,
 } from "@agent-key-vault/profile-spi";
 
 export interface T3ProfileBridge {
@@ -16,6 +18,9 @@ export interface T3ProfileBridge {
     status: number;
     body: string;
     headers?: Record<string, string>;
+    outcome?: ExecutionOutcome;
+    sent?: boolean;
+    retryDisposition?: RetryDisposition;
   }>;
 }
 
@@ -75,6 +80,9 @@ export class T3ProfileProvider implements ProfileProvider {
         executionMode: "t3-hardware-tee",
         attested: true,
         attestationIdentity: this.bridge.getAttestationIdentity(),
+        outcome: res.outcome,
+        sent: res.sent,
+        retryDisposition: res.retryDisposition,
       },
     };
   }

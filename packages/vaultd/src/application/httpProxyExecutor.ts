@@ -18,6 +18,7 @@ import {
   stripCrossOriginAuthHeaders,
 } from "../domain/ssrfGuard";
 import type { RemoteProxyExecutor } from "../profiles/t3nAdapter";
+import type { ExecutionOutcome, RetryDisposition } from "@agent-key-vault/profile-spi";
 import {
   ActorContext,
   EnclaveExecutionTrace,
@@ -61,6 +62,9 @@ export interface HttpProxyResponse {
   statusCode: number;
   sanitizedBody: string;
   denyReason?: string;
+  outcome: ExecutionOutcome;
+  sent: boolean;
+  retryDisposition: RetryDisposition;
   trace: EnclaveExecutionTrace;
 }
 
@@ -82,6 +86,13 @@ export async function executeHttpProxy(
   const executionMode = req.executionMode ?? "local-vault";
   const authenticatedActor = req.actorContext?.actorId ?? req.actor;
   const callerMetadata = req.actorContext?.callerMetadata;
+  const auditActorFields = {
+    actor: authenticatedActor,
+    sessionId: req.actorContext?.sessionId,
+    tokenId: req.actorContext?.tokenId,
+    actorScope: req.actorContext?.scope,
+    callerMetadata,
+  };
 
   const plannerHeaders: Record<string, string> = {
     ...(req.headers ?? {}),
@@ -93,18 +104,33 @@ export async function executeHttpProxy(
     statusCode: number,
     verdictEval: PolicyEvaluationResult,
     targetUrl: string,
-    intentSeq?: number
+    intentSeq?: number,
+    sent = false
   ): Promise<HttpProxyResponse> => {
     const reason = verdictEval.reason ?? "Blocked by Vault Policy";
+    const phase = statusCode === 504 ? "UNKNOWN" : statusCode >= 500 ? "FAILED" : "DENIED";
+    const outcome: ExecutionOutcome =
+      statusCode === 504
+        ? "unknown"
+        : statusCode >= 500
+        ? sent
+          ? "failed-after-send"
+          : "failed-before-send"
+        : "denied";
+    const retryDisposition: RetryDisposition =
+      statusCode === 403 || statusCode === 413
+        ? "do-not-retry"
+        : statusCode >= 500 && !sent
+        ? "safe-to-retry"
+        : "requires-manual-check";
     const audit = await ledger.append({
       executionMode,
       requestedProvider: executionMode,
       effectiveProvider: executionMode,
       attestationIdentity: req.attestationIdentity,
-      phase: statusCode === 504 ? "UNKNOWN" : statusCode >= 500 ? "FAILED" : "DENIED",
+      phase,
       intentSeq,
-      actor: authenticatedActor,
-      callerMetadata,
+      ...auditActorFields,
       credentialId: record.id,
       credentialName: record.name,
       placeholder: record.placeholder,
@@ -113,6 +139,8 @@ export async function executeHttpProxy(
       egressHost: verdictEval.host,
       verdict: "DENIED",
       statusCode,
+      outcome,
+      sent,
       denyReason: reason,
       policySummary,
       requestPayloadForDigest: {
@@ -135,6 +163,9 @@ export async function executeHttpProxy(
       enclaveVerdict: verdictEval,
       sanitizedOutputPreview: `[POLICY BLOCKED ${statusCode}] ${reason}`,
       statusCode,
+      outcome,
+      sent,
+      retryDisposition,
       latencyMs: Date.now() - startMs,
       auditHash: audit.entryHash,
       auditSeq: audit.seq,
@@ -145,6 +176,9 @@ export async function executeHttpProxy(
       statusCode,
       sanitizedBody: "",
       denyReason: reason,
+      outcome,
+      sent,
+      retryDisposition,
       trace,
     };
   };
@@ -180,14 +214,14 @@ export async function executeHttpProxy(
     req.method,
     req.url,
     startMs,
-    { skipRateLimit: Boolean(ctx.rateLimitStore) }
+    { skipRateLimit: Boolean(ctx.rateLimitStore) || Boolean(req.dryRun) }
   );
 
   if (!evaluation.allowed) {
     return recordDenied(403, evaluation, req.url);
   }
 
-  if (ctx.rateLimitStore) {
+  if (ctx.rateLimitStore && !req.dryRun) {
     const withinLimit = await ctx.rateLimitStore.consume(
       record.id,
       record.policy.rateLimitPerMinute,
@@ -213,7 +247,6 @@ export async function executeHttpProxy(
   if (
     (executionMode === "t3-hardware-tee" || executionMode === "t3-remote-unattested") &&
     !req.remoteExecutor &&
-    !req.dryRun &&
     !req.sandboxResponder
   ) {
     return recordDenied(
@@ -231,6 +264,92 @@ export async function executeHttpProxy(
     );
   }
 
+  // Hard Dry-Run Gate (N08 / T04 / UI-P0-02):
+  // Validate policy & URL ONLY; never unseal DEK/secret, never resolve DNS, never invoke network transport.
+  if (req.dryRun) {
+    const dryRunIntent = await ledger.append({
+      executionMode,
+      requestedProvider: executionMode,
+      effectiveProvider: executionMode,
+      attestationIdentity: req.attestationIdentity,
+      phase: "REQUEST_INTENT",
+      ...auditActorFields,
+      credentialId: record.id,
+      credentialName: record.name,
+      placeholder: record.placeholder,
+      method: req.method,
+      targetUrl: req.url,
+      egressHost: evaluation.host,
+      verdict: "ALLOWED",
+      outcome: "validated-not-sent",
+      sent: false,
+      policySummary,
+      requestPayloadForDigest: {
+        method: req.method,
+        url: req.url,
+        headers: plannerHeaders,
+        dryRun: true,
+      },
+    });
+    const dryRunAudit = await ledger.append({
+      executionMode,
+      requestedProvider: executionMode,
+      effectiveProvider: executionMode,
+      attestationIdentity: req.attestationIdentity,
+      phase: "COMPLETED",
+      intentSeq: dryRunIntent.seq,
+      ...auditActorFields,
+      credentialId: record.id,
+      credentialName: record.name,
+      placeholder: record.placeholder,
+      method: req.method,
+      targetUrl: req.url,
+      egressHost: evaluation.host,
+      verdict: "ALLOWED",
+      statusCode: 0,
+      outcome: "validated-not-sent",
+      sent: false,
+      policySummary,
+      requestPayloadForDigest: {
+        method: req.method,
+        url: req.url,
+        headers: plannerHeaders,
+        dryRun: true,
+      },
+    });
+    const preview =
+      "[DRY-RUN VALIDATED-NOT-SENT] Policy and URL passed; secret not unsealed and no outbound request sent.";
+    return {
+      allowed: true,
+      statusCode: 0,
+      sanitizedBody: preview,
+      outcome: "validated-not-sent",
+      sent: false,
+      retryDisposition: "safe-to-retry",
+      trace: {
+        id: `trace_${startMs}_${Math.random().toString(36).slice(2, 6)}`,
+        timestampMs: startMs,
+        stepTitle: req.stepTitle,
+        plannerPayload: {
+          method: req.method,
+          url: req.url,
+          headers: plannerHeaders,
+          bodyPreview: req.body ? req.body.slice(0, 200) : undefined,
+        },
+        enclaveVerdict: evaluation,
+        sanitizedOutputPreview: preview,
+        statusCode: 0,
+        outcome: "validated-not-sent",
+        sent: false,
+        retryDisposition: "safe-to-retry",
+        latencyMs: Date.now() - startMs,
+        auditHash: dryRunAudit.entryHash,
+        auditSeq: dryRunAudit.seq,
+        simulatedUpstream: false,
+      },
+    };
+  }
+
   // Two-phase audit: commit REQUEST_INTENT before any remote or upstream side effect
   const intentEntry = await ledger.append({
     executionMode,
@@ -238,8 +357,7 @@ export async function executeHttpProxy(
     effectiveProvider: executionMode,
     attestationIdentity: req.attestationIdentity,
     phase: "REQUEST_INTENT",
-    actor: authenticatedActor,
-    callerMetadata,
+    ...auditActorFields,
     credentialId: record.id,
     credentialName: record.name,
     placeholder: record.placeholder,
@@ -256,7 +374,7 @@ export async function executeHttpProxy(
   });
 
   // Remote TEE execution path: secret is NOT unsealed locally when remoteExecutor handles it
-  if (req.remoteExecutor && !req.dryRun && !req.sandboxResponder) {
+  if (req.remoteExecutor && !req.sandboxResponder) {
     await ledger.append({
       executionMode,
       requestedProvider: executionMode,
@@ -264,8 +382,7 @@ export async function executeHttpProxy(
       attestationIdentity: req.attestationIdentity,
       phase: "REQUEST_STARTED",
       intentSeq: intentEntry.seq,
-      actor: authenticatedActor,
-      callerMetadata,
+      ...auditActorFields,
       credentialId: record.id,
       credentialName: record.name,
       placeholder: record.placeholder,
@@ -308,7 +425,8 @@ export async function executeHttpProxy(
           path: evaluation.path,
         },
         req.url,
-        intentEntry.seq
+        intentEntry.seq,
+        true
       );
     }
 
@@ -320,8 +438,7 @@ export async function executeHttpProxy(
       attestationIdentity: req.attestationIdentity,
       phase: "COMPLETED",
       intentSeq: intentEntry.seq,
-      actor: authenticatedActor,
-      callerMetadata,
+      ...auditActorFields,
       credentialId: record.id,
       credentialName: record.name,
       placeholder: record.placeholder,
@@ -330,6 +447,8 @@ export async function executeHttpProxy(
       egressHost: evaluation.host,
       verdict: "ALLOWED",
       statusCode,
+      outcome: "succeeded",
+      sent: true,
       policySummary,
       requestPayloadForDigest: {
         method: req.method,
@@ -342,6 +461,9 @@ export async function executeHttpProxy(
       allowed: true,
       statusCode,
       sanitizedBody,
+      outcome: "succeeded",
+      sent: true,
+      retryDisposition: "do-not-retry",
       trace: {
         id: `trace_${startMs}_${Math.random().toString(36).slice(2, 6)}`,
         timestampMs: startMs,
@@ -355,6 +477,9 @@ export async function executeHttpProxy(
         enclaveVerdict: evaluation,
         sanitizedOutputPreview: sanitizedBody.slice(0, 500),
         statusCode,
+        outcome: "succeeded",
+        sent: true,
+        retryDisposition: "do-not-retry",
         latencyMs: Date.now() - startMs,
         auditHash: audit.entryHash,
         auditSeq: audit.seq,
@@ -379,7 +504,8 @@ export async function executeHttpProxy(
           path: evaluation.path,
         },
         req.url,
-        intentEntry.seq
+        intentEntry.seq,
+        false
       );
     }
     currentPinnedAddress = dnsCheck.pinnedAddress;
@@ -391,8 +517,7 @@ export async function executeHttpProxy(
     effectiveProvider: executionMode,
     phase: "REQUEST_STARTED",
     intentSeq: intentEntry.seq,
-    actor: authenticatedActor,
-    callerMetadata,
+    ...auditActorFields,
     credentialId: record.id,
     credentialName: record.name,
     placeholder: record.placeholder,
@@ -433,7 +558,7 @@ export async function executeHttpProxy(
   let simulatedUpstream = false;
 
   try {
-    if (req.sandboxResponder && (req.dryRun || plaintextSecret.startsWith("demo_"))) {
+    if (req.sandboxResponder && plaintextSecret.startsWith("demo_")) {
       simulatedUpstream = true;
       const sim = await req.sandboxResponder({
         method: req.method,
@@ -494,7 +619,9 @@ export async function executeHttpProxy(
                 host: currentUrl.hostname.toLowerCase(),
                 path: currentUrl.pathname,
               },
-              currentUrl.toString()
+              currentUrl.toString(),
+              intentEntry.seq,
+              true
             );
           }
           if (err instanceof ResponseTooLargeError) {
@@ -508,7 +635,9 @@ export async function executeHttpProxy(
                 host: currentUrl.hostname.toLowerCase(),
                 path: currentUrl.pathname,
               },
-              currentUrl.toString()
+              currentUrl.toString(),
+              intentEntry.seq,
+              true
             );
           }
           throw err;
@@ -542,7 +671,9 @@ export async function executeHttpProxy(
                 host: currentUrl.hostname.toLowerCase(),
                 path: currentUrl.pathname,
               },
-              currentUrl.toString()
+              currentUrl.toString(),
+              intentEntry.seq,
+              true
             );
           }
 
@@ -564,7 +695,9 @@ export async function executeHttpProxy(
                 host: currentUrl.hostname.toLowerCase(),
                 path: currentUrl.pathname,
               },
-              currentUrl.toString()
+              currentUrl.toString(),
+              intentEntry.seq,
+              true
             );
           }
 
@@ -582,7 +715,9 @@ export async function executeHttpProxy(
                 host: currentUrl.hostname.toLowerCase(),
                 path: currentUrl.pathname,
               },
-              currentUrl.toString()
+              currentUrl.toString(),
+              intentEntry.seq,
+              true
             );
           }
 
@@ -597,7 +732,9 @@ export async function executeHttpProxy(
                 host: nextUrl.hostname.toLowerCase(),
                 path: nextUrl.pathname,
               },
-              nextUrl.toString()
+              nextUrl.toString(),
+              intentEntry.seq,
+              true
             );
           }
 
@@ -625,7 +762,9 @@ export async function executeHttpProxy(
                 ...hopEval,
                 reason: `Redirect blocked (${hopEval.ruleMatched}): ${hopEval.reason}`,
               },
-              nextUrl.toString()
+              nextUrl.toString(),
+              intentEntry.seq,
+              true
             );
           }
 
@@ -645,7 +784,9 @@ export async function executeHttpProxy(
                   host: nextUrl.hostname.toLowerCase(),
                   path: nextUrl.pathname,
                 },
-                nextUrl.toString()
+                nextUrl.toString(),
+                intentEntry.seq,
+                true
               );
             }
             currentPinnedAddress = hopDns.pinnedAddress;
@@ -676,7 +817,9 @@ export async function executeHttpProxy(
                 host: currentUrl.hostname.toLowerCase(),
                 path: currentUrl.pathname,
               },
-              currentUrl.toString()
+              currentUrl.toString(),
+              intentEntry.seq,
+              true
             );
           }
           throw err;
@@ -696,7 +839,8 @@ export async function executeHttpProxy(
         path: evaluation.path,
       },
       req.url,
-      intentEntry.seq
+      intentEntry.seq,
+      true
     );
   }
 
@@ -708,8 +852,7 @@ export async function executeHttpProxy(
     effectiveProvider: executionMode,
     phase: "COMPLETED",
     intentSeq: intentEntry.seq,
-    actor: authenticatedActor,
-    callerMetadata,
+    ...auditActorFields,
     credentialId: record.id,
     credentialName: record.name,
     placeholder: record.placeholder,
@@ -718,6 +861,8 @@ export async function executeHttpProxy(
     egressHost: evaluation.host,
     verdict: "ALLOWED",
     statusCode,
+    outcome: "succeeded",
+    sent: !simulatedUpstream,
     policySummary,
     requestPayloadForDigest: {
       method: req.method,
@@ -739,6 +884,9 @@ export async function executeHttpProxy(
     enclaveVerdict: evaluation,
     sanitizedOutputPreview: sanitizedBody.slice(0, 500),
     statusCode,
+    outcome: "succeeded",
+    sent: !simulatedUpstream,
+    retryDisposition: "do-not-retry",
     latencyMs: Date.now() - startMs,
     auditHash: audit.entryHash,
     auditSeq: audit.seq,
@@ -749,6 +897,9 @@ export async function executeHttpProxy(
     allowed: true,
     statusCode,
     sanitizedBody,
+    outcome: "succeeded",
+    sent: !simulatedUpstream,
+    retryDisposition: "do-not-retry",
     trace,
   };
 }

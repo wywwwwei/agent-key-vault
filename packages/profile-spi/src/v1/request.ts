@@ -20,8 +20,19 @@ export interface DelegationContext {
   delegationToken?: string;
 }
 
+export interface ProfileActorContext {
+  actorId: string;
+  sessionId: string;
+  tokenId?: string;
+  scope: "admin" | "agent";
+  issuedAtMs: number;
+  expiresAtMs?: number;
+  callerMetadata?: string;
+}
+
 export interface ProfileExecutionRequest {
   requestId: string;
+  idempotencyKey?: string;
   credential: CredentialReference;
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
   url: string;
@@ -29,5 +40,6 @@ export interface ProfileExecutionRequest {
   body?: string;
   timeoutMs?: number;
   dryRun?: boolean;
+  actorContext?: ProfileActorContext;
   delegation?: DelegationContext;
 }

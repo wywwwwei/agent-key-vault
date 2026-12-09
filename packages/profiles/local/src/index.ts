@@ -1,11 +1,13 @@
 import {
   ProfileSpiError,
+  type ExecutionOutcome,
   type ProfileCapabilities,
   type ProfileExecutionRequest,
   type ProfileExecutionResult,
   type ProfileHealth,
   type ProfileManifest,
   type ProfileProvider,
+  type RetryDisposition,
 } from "@agent-key-vault/profile-spi";
 
 export interface LocalProfileTransport {
@@ -13,6 +15,9 @@ export interface LocalProfileTransport {
     status: number;
     body: string;
     headers?: Record<string, string>;
+    outcome?: ExecutionOutcome;
+    sent?: boolean;
+    retryDisposition?: RetryDisposition;
   }>;
   isUnlocked: () => boolean;
 }
@@ -68,6 +73,9 @@ export class LocalProfileProvider implements ProfileProvider {
         effectiveProfileId: this.manifest.profileId,
         executionMode: "local-vault",
         attested: false,
+        outcome: res.outcome,
+        sent: res.sent,
+        retryDisposition: res.retryDisposition,
       },
     };
   }

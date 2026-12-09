@@ -1,3 +1,5 @@
+import type { ExecutionOutcome, RetryDisposition } from "@agent-key-vault/profile-spi";
+
 export type ServiceKind = "github" | "email" | "llm" | "slack" | "custom";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
@@ -20,6 +22,7 @@ export type ProviderLifecycleState =
 export interface ActorContext {
   actorId: string;
   sessionId: string;
+  tokenId?: string;
   scope: "admin" | "agent";
   issuedAtMs: number;
   expiresAtMs?: number;
@@ -234,6 +237,9 @@ export interface AuditEntry {
   timestampMs: number;
   executionMode: ExecutionMode;
   actor: string;
+  sessionId?: string;
+  tokenId?: string;
+  actorScope?: "admin" | "agent";
   credentialId: string;
   credentialName: string;
   placeholder: string;
@@ -248,6 +254,8 @@ export interface AuditEntry {
   attestationIdentity?: string;
   callerMetadata?: string;
   statusCode?: number;
+  outcome?: ExecutionOutcome;
+  sent?: boolean;
   denyReason?: string;
   policySummary: string;
   requestDigest: string;
@@ -280,6 +288,9 @@ export interface EnclaveExecutionTrace {
   /** Scrubbed response snippet returned to the AI planner */
   sanitizedOutputPreview: string;
   statusCode?: number;
+  outcome?: ExecutionOutcome;
+  sent?: boolean;
+  retryDisposition?: RetryDisposition;
   latencyMs: number;
   auditHash: string;
   auditSeq: number;

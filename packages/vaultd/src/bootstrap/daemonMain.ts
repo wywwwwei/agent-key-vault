@@ -19,7 +19,8 @@ export function createDefaultProfileRouter(
     executeLocal: async (req: ProfileExecutionRequest) => {
       const res = await vault.executeWithEnclaveProxy({
         credentialId: req.credential.credentialId,
-        actor: "vaultd:profile-local",
+        actor: req.actorContext?.actorId ?? "vaultd:profile-local",
+        actorContext: req.actorContext,
         stepTitle: `Local SPI: ${req.method} ${req.url}`,
         method: req.method as HttpMethod,
         url: req.url,
@@ -32,11 +33,17 @@ export function createDefaultProfileRouter(
       return {
         status: res.statusCode,
         body: res.sanitizedBody,
+        outcome: res.outcome,
+        sent: res.sent,
+        retryDisposition: res.retryDisposition,
         headers: {
           "x-akv-allowed": String(res.allowed),
           "x-akv-audit-seq": String(res.trace.auditSeq),
           "x-akv-audit-hash": res.trace.auditHash,
           "x-akv-deny-reason": res.denyReason ?? "",
+          "x-akv-outcome": res.outcome,
+          "x-akv-sent": String(res.sent),
+          "x-akv-retry-disposition": res.retryDisposition,
         },
       };
     },
@@ -55,7 +62,8 @@ export function createDefaultProfileRouter(
     executeRemoteTee: async (req: ProfileExecutionRequest) => {
       const res = await registry.getBackend().executeProxy({
         credentialId: req.credential.credentialId,
-        actor: "vaultd:profile-t3",
+        actor: req.actorContext?.actorId ?? "vaultd:profile-t3",
+        actorContext: req.actorContext,
         stepTitle: `T3 SPI: ${req.method} ${req.url}`,
         method: req.method as HttpMethod,
         url: req.url,
@@ -67,11 +75,17 @@ export function createDefaultProfileRouter(
       return {
         status: res.statusCode,
         body: res.sanitizedBody,
+        outcome: res.outcome,
+        sent: res.sent,
+        retryDisposition: res.retryDisposition,
         headers: {
           "x-akv-allowed": String(res.allowed),
           "x-akv-audit-seq": String(res.trace.auditSeq),
           "x-akv-audit-hash": res.trace.auditHash,
           "x-akv-deny-reason": res.denyReason ?? "",
+          "x-akv-outcome": res.outcome,
+          "x-akv-sent": String(res.sent),
+          "x-akv-retry-disposition": res.retryDisposition,
         },
       };
     },

@@ -8,6 +8,7 @@ import {
   verifyHexDigestSignature,
 } from "./crypto";
 import { KeyValueStore, unifiedStorage } from "../infrastructure/storage";
+import type { ExecutionOutcome } from "@agent-key-vault/profile-spi";
 import {
   AuditEntry,
   AuditPhase,
@@ -24,6 +25,9 @@ const SIGNER_STORAGE_KEY = "t3_vaultguard_enclave_signer_v1";
 export interface AppendAuditParams {
   executionMode: ExecutionMode;
   actor: string;
+  sessionId?: string;
+  tokenId?: string;
+  actorScope?: "admin" | "agent";
   credentialId: string;
   credentialName: string;
   placeholder: string;
@@ -38,6 +42,8 @@ export interface AppendAuditParams {
   attestationIdentity?: string;
   callerMetadata?: string;
   statusCode?: number;
+  outcome?: ExecutionOutcome;
+  sent?: boolean;
   denyReason?: string;
   policySummary: string;
   requestPayloadForDigest: unknown;
@@ -151,6 +157,9 @@ export class AuditLedger {
         timestampMs,
         executionMode: params.executionMode,
         actor: params.actor,
+        ...(params.sessionId !== undefined ? { sessionId: params.sessionId } : {}),
+        ...(params.tokenId !== undefined ? { tokenId: params.tokenId } : {}),
+        ...(params.actorScope !== undefined ? { actorScope: params.actorScope } : {}),
         credentialId: params.credentialId,
         credentialName: params.credentialName,
         placeholder: params.placeholder,
@@ -165,6 +174,8 @@ export class AuditLedger {
         attestationIdentity: params.attestationIdentity,
         callerMetadata: params.callerMetadata,
         statusCode: params.statusCode,
+        ...(params.outcome !== undefined ? { outcome: params.outcome } : {}),
+        ...(params.sent !== undefined ? { sent: params.sent } : {}),
         denyReason: params.denyReason,
         policySummary: params.policySummary,
         requestDigest,
@@ -236,6 +247,9 @@ export class AuditLedger {
           timestampMs: entry.timestampMs,
           executionMode: entry.executionMode,
           actor: entry.actor,
+          ...(entry.sessionId !== undefined ? { sessionId: entry.sessionId } : {}),
+          ...(entry.tokenId !== undefined ? { tokenId: entry.tokenId } : {}),
+          ...(entry.actorScope !== undefined ? { actorScope: entry.actorScope } : {}),
           credentialId: entry.credentialId,
           credentialName: entry.credentialName,
           placeholder: entry.placeholder,
@@ -250,6 +264,8 @@ export class AuditLedger {
           attestationIdentity: entry.attestationIdentity,
           callerMetadata: entry.callerMetadata,
           statusCode: entry.statusCode,
+          ...(entry.outcome !== undefined ? { outcome: entry.outcome } : {}),
+          ...(entry.sent !== undefined ? { sent: entry.sent } : {}),
           denyReason: entry.denyReason,
           policySummary: entry.policySummary,
           requestDigest: entry.requestDigest,
