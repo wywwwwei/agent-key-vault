@@ -11,16 +11,17 @@
 AI Agent 需要调用各类第三方 API 或内部接口，但如果把 API Key、OAuth Token 或 PAT 明文放进提示词、`.env` 或普通 AI 平台，就可能因提示词注入导致密钥泄露、误执行 `DELETE` 删库、或将 Token 外发到未授权域名。
 
 **Agent Key Vault** 把密钥保管与 AI 规划隔离：
-1. **极简控制面板（凭证策略 + 审计日志）**：存入密钥、配置 `Allowed Hosts`（出站域名白名单）与路径前缀、勾选 `Read-Only (GET Only)` / `Hard-Block DELETE`、一键模拟测试规则，并实时查看每一条 `ALLOWED` / `DENIED` 记录。
+1. **瘦身 Web 控制面板（凭据与策略 + 审计日志）**：管理密钥、配置 `Allowed Hosts`（出站域名白名单）与路径前缀、勾选 `Read-Only (GET Only)` / `Hard-Block DELETE`、使用零解封/零外发规则预检（`validated-not-sent`）、名称二次确认删除凭据、管理每凭据 Placement Profile 与迁移，并分页检索审计日志。
 2. **AI 上下文与 MCP 返回中不包含凭证明文**：
-   - 本地模式（`local-vault`）采用 **DEK/KEK 信封加密**：每条 Secret 由随机 256 位 **DEK**（`AES-256-GCM`，每条独立 12 字节 Nonce）加密，DEK 再由 **KEK** 包装（`wrappedDek`）。macOS 默认将 KEK 存入系统钥匙串（`MacOsKeychainProvider`）；无系统 Keychain 时要求用户设置主密码并通过 **Argon2id**（默认）或 **scrypt** 派生 KEK（`vault.json` 永不写入明文密码、KEK 或原始 DEK）。外部接入模式可同步至 Terminal 3。
+   - 本地模式（`local-vault`）采用 **DEK/KEK 信封加密**：每条 Secret 由随机 256 位 **DEK**（`AES-256-GCM`，每条独立 12 字节 Nonce）加密，DEK 再由 **KEK** 包装（`wrappedDek`）。macOS 默认将 KEK 存入系统钥匙串（`MacOsKeychainProvider`）；无系统 Keychain 时要求设置 12+ 位主密码并通过 **Argon2id**（默认）或 **scrypt** 派生 KEK（`vault.json` 永不写入明文密码、KEK 或原始 DEK）。
    - AI Agent 与 MCP 工具 `vault_list_capabilities` **仅可见** `{{vault.*}}` 占位符、末 4 位掩码（`last4`）与权限摘要，无法读回真实密钥。
    - `scrubResponseForAgent()`（`responseScrubber.ts`）会在上游 HTTP 响应返回给 Agent 前清洗掉原始、JSON 转义、URL 编码、Base64/Base64url 变体及常见 Token 模式*（属纵深防御层，而非核心安全边界）*。
-3. **可插拔的 `VaultBackend` 三层后端抽象**：
-   - **`local-vault`（默认，零外部依赖）**：本地软件加密库（AES-256-GCM + ECDSA P-256），由 `vaultd` / CLI / MCP 存储在 `~/.agent-key-vault/vault.json`。**不属于硬件 TEE。**
-   - **`remote-isolated-proxy`（自托管隔离代理守护进程）**：运行在回环地址或独立 Docker 容器、局域网主机、云服务器（如阿里云 ECS）上的 HTTP/HTTPS 代理服务（`dist/daemon/server.mjs`），提供 Admin / Agent 双角色 Token 鉴权，托管瘦身 Web 控制台并将密钥与 DEK 与本地 Agent 进程彻底隔离。
-   - **`t3-remote-unattested` / `t3-hardware-tee`（Terminal 3 接入）**：按需懒加载 `@terminal3/t3n-sdk` 连接 Terminal 3 节点（`testnet` / `sandbox` / `production`）。**仅当**存在受信 `TrustAnchor` 且硬件 Quote 远程证明验证通过（`verifyDkgAttestation` / 已验证的 `T3nClient.handshake()`）时才标注为 **`TEE`**（`t3-hardware-tee`）；否则明确标注为 `T3 Remote (Unattested)`。
-4. **SHA-256 哈希链与 ECDSA 签名审计日志（`vault.json.audit.json`）**：每次 Vault 变更、放行调用和策略拦截均写入独立的追加式链式账本（`prevHash → entryHash`，完整记录 `REQUEST_INTENT` → `REQUEST_STARTED` → `COMPLETED` / `FAILED` / `DENIED` / `UNKNOWN`，并支持启动时悬空 Intent 恢复）与 **ECDSA P-256** 签名，可检测文件损坏、截断和未重新签名的事后篡改（若配合外部备份的头部哈希或远程已验证 TEE 签名者，可进一步检测整链重签伪造）。
+3. **单一权威 Kernel 与每凭据 Profile 路由**：
+   - **`local-vault`（默认，零外部依赖）**：本地软件加密库（AES-256-GCM + ECDSA P-256），保存在 `~/.agent-key-vault/vault.json`，所有执行均经由 `vaultd` `AuthorityKernel` 与一次性 `ExecutionPermit` 完成。**不属于硬件 TEE。**
+   - **`remote-storage`（纯密文 CAS 存储）**：可选的远端加密信封存储 Provider（`RemoteCiphertextStoreProvider`），仅保存密文与 CAS `etag`，绝不持有 KEK/DEK 或执行明文解封。
+   - **`t3-remote-unattested` / `t3-hardware-tee`（`t3-cloud`，按需懒加载 `@terminal3/t3n-sdk`）**：连接 Terminal 3 节点（`testnet` / `sandbox` / `production`）。**仅当**存在受信 `TrustAnchor` 且硬件 Quote 远程证明验证通过时才标注为 **`TEE`**；否则明确标注为 `Terminal 3 Provider (Attestation not verified · Fail Closed)`。
+   - **自托管隔离 `vaultd`**：独立 HTTP/HTTPS/Docker 守护进程（`dist/daemon/server.mjs`），提供 Admin / Agent 双角色 Token（Web 控制面板经 `POST /v1/ui/session` 使用内存短生命周期会话，不在 `sessionStorage` 持久化管理员 Token）。
+4. **SHA-256 哈希链与 ECDSA 签名审计日志（`vault.json.audit.json`）**：每次 Vault 变更、放行调用、拦截与迁移均写入独立的追加式链式账本（`prevHash → entryHash`，确保每个 `REQUEST_INTENT` 仅对应唯一终态：`COMPLETED` / `FAILED` / `DENIED` / `UNKNOWN`，并支持启动恢复与游标分页）与 **ECDSA P-256** 签名，配合外部导出 JSON 存证可检测文件损坏、截断与整链重签。
 
 ---
 
@@ -96,7 +97,7 @@ npm install
 | **1. 权威守护进程 + Web 控制台 + MCP** *(最常用)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | 启动 `vaultd`（`http://127.0.0.1:8787`）同时提供瘦身 Web 控制台与权威后端运行态，并构建 `dist/mcp/server.mjs` 供 IDE MCP 接入。 |
 | **2. 独立隔离代理服务（本地 Docker / 局域网 / 阿里云）** | `npm run daemon`<br/>*(或用 `Dockerfile` 容器部署)* | 启动独立 HTTP/HTTPS 隔离代理守护进程（`dist/daemon/server.mjs`，端口 `8787`），自带 Admin / Agent 双角色 Token。 |
 | **3. 命令行密钥运维（锁/解锁/改密/轮换 DEK）** | `npm run build:cli`<br/>`node dist/cli/vault.mjs status` | 通过 `vaultd` 管理保险箱状态、主密码与 DEK 轮换（未检测到 `vaultd` 时 Fail Closed，仅在 `vaultd` 停止时可显式加 `--offline`）。 |
-| **4. 跑测试、安全扫描与全量构建** | `npm run security:check`<br/>`npm run build:all` | 执行 TypeScript 校验、五模块依赖边界检查（`check:arch`）、Vitest 测试、Secret/SAST 扫描及 Web/MCP/CLI/Daemon 全量构建。 |
+| **4. 跑测试、安全扫描与全量构建** | `npm run security:check`<br/>`npm run build:all` | 执行 TypeScript 校验、架构边界与能力矩阵检查（`check:arch`）、65 个 Vitest 用例、Secret/SAST 扫描及 Web/MCP/CLI/Daemon 全量构建。 |
 
 ---
 
@@ -109,10 +110,10 @@ npm run build
 npm run daemon
 ```
 然后在浏览器打开 `http://127.0.0.1:8787`：
-- `vaultd` 直接托管 `dist/` 前端控制台并在回环地址（`127.0.0.1`）自动连接。所有加解密、系统钥匙串 / 主密码解锁、Node DNS Pinning、限流与审计日志 **100% 在 `vaultd` 进程内执行**，浏览器端不保存任何敏感状态或本地库。
-- 顶部栏提供 **Lock** 与 **Keys** 按钮，支持手动锁定、**空闲自动锁定**、**修改主密码**（仅重包装 DEK，无需重加密每条 Secret）以及 **DEK 轮换**。
+- `vaultd` 直接托管 `dist/web/` 前端控制台并在回环地址（`127.0.0.1`）自动通过短生命周期内存会话连接（`/v1/ui/session`，不将 Admin Token 存入 `sessionStorage`）。所有加解密、系统钥匙串 / 主密码解锁、Node DNS Pinning、限流与审计日志 **100% 在 `vaultd` 进程内执行**。
+- 顶部栏提供 **Lock**（异步确认锁定并撤销活跃执行许可）与 **Keys** 按钮，支持手动锁定、**空闲自动锁定**（关闭需二次确认）、**修改主密码**（仅重包装 DEK）与 **DEK 轮换**。
 - 如需前端热更新开发，可在一个终端运行 `npm run daemon`，另一个终端运行 `npm run dev`（`vite.config.ts` 已自动将 `/v1` 代理到 `127.0.0.1:8787`）。
-- 点击 **Add Secret** 添加任意 API Key / Token，配置 **Allowed Hosts** 与 **Allowed Path Prefixes**，点击卡片上的 **Test Rule** 可用 `Dry-Run Mode` 一键验证 `GET` / `DELETE` / 恶意域名外发拦截效果。
+- 点击 **Add Secret** 添加任意 API Key / Token，配置 **Allowed Hosts** 与 **Allowed Path Prefixes**，点击 **Test Rule** 执行不解封密钥、不触发网络请求的 **Dry-Run 策略预检**（`validated-not-sent`），点击 **MCP Setup** 获取真实绝对路径配置（`/v1/setup/mcp`），点击 **Profiles** 按钮设置新凭据默认 Profile 或迁移单条凭据。
 
 ### 2. 配置本地 MCP Server（接入 Cursor / Claude Desktop / Antigravity 等）
 构建独立的 MCP Server 产物：
@@ -137,8 +138,8 @@ npm run build:mcp
 
 #### 暴露给 Agent 的 MCP 工具
 - `vault_list_capabilities`：列出凭证 ID、`{{vault.*}}` 占位符、允许的域名、路径前缀与权限摘要（无明文）。
-- `vault_http_request`：经策略防火墙校验后代发 HTTPS 请求，清洗响应中可能回显的密钥并追加签名审计记录。
-- `vault_audit_recent`：查询最近操作日志并校验 SHA-256 + ECDSA 链一致性。
+- `vault_http_request`：经策略防火墙校验后代发 HTTPS 请求，清洗响应中可能回显的密钥并按已认证 Token 绑定真实 `ActorContext` 记录签名审计。
+- `vault_audit_recent`：经 `/v1/audit/self` 查询当前调用方自身作用域的审计记录（Agent Token 仅能查看自己发起的请求，全量审计与全链校验仍限定 Admin Token）。
 
 ### 3. Vault CLI（`lock`、`unlock`、`passwd`、`rotate-dek`）
 构建并运行 Vault CLI（`dist/cli/vault.mjs`）：
@@ -153,7 +154,7 @@ node dist/cli/vault.mjs rotate-dek        # 轮换 DEK 并用新 Nonce 重加密
 ```
 
 ### 4. 连接远端 `vaultd` 实例
-点击顶部右侧状态按钮，可在本地回环 `vaultd`（`http://127.0.0.1:8787`）与任意启用 TLS 的远端 `vaultd`（`https://your-host:8787`）之间切换。
+点击顶部右侧 **Default / Profile** 胶囊按钮，进入 **Authority Host** 标签页，即可通过 Admin Bearer Token 将控制面板连接到任意启用 TLS 的远端 `vaultd`（`https://your-host:8787`；Token 仅保存在当前标签页 JS 内存中）。
 
 ---
 

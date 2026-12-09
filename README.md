@@ -11,16 +11,17 @@ English | [简体中文](./docs/README.zh-CN.md) | [Security Model](./docs/SECUR
 AI Agents need to call third-party APIs and internal services—but placing raw API keys, OAuth tokens, or PATs into an Agent's prompt, `.env`, or external platform exposes them to prompt injection, unintended `DELETE` calls, and secret exfiltration to untrusted hosts.
 
 **Agent Key Vault** separates AI planning from secret injection and policy enforcement:
-1. **Control Plane UI (Credentials + Audit Log)**: Store keys, configure allowed domains (`Egress Allowlist`) and path prefixes, toggle `Read-Only (GET Only)` / `Hard-Block DELETE`, dry-run test rules in 1 click, and inspect every `ALLOWED` / `DENIED` attempt.
+1. **Thin Web Control Plane (Credentials + Audit Log)**: Manage keys, configure allowed domains (`Egress Allowlist`) and path prefixes, toggle `Read-Only (GET Only)` / `Hard-Block DELETE`, dry-run validate policy rules (`validated-not-sent`, without unsealing secrets or sending traffic), confirm credential erasure by name, manage per-credential Profiles/migrations, and inspect paginated audit logs.
 2. **No Plaintext in AI Context or MCP Tool Responses**:
-   - Secrets are sealed locally using **DEK/KEK envelope encryption** (`local-vault`): each secret is encrypted with a random 256-bit **DEK** (`AES-256-GCM`, unique 12-byte nonce), and the DEK is wrapped (`wrappedDek`) by a **KEK** stored in **macOS Keychain** (default on macOS) or derived from a Master Password via **Argon2id** (default) / **scrypt** (`vault.json` never stores plaintext passwords, KEKs, or raw DEKs). Secrets can also be synced to a remote Terminal 3 backend.
+   - Secrets are sealed locally using **DEK/KEK envelope encryption** (`local-vault`): each secret is encrypted with a random 256-bit **DEK** (`AES-256-GCM`, unique 12-byte nonce), and the DEK is wrapped (`wrappedDek`) by a **KEK** stored in **macOS Keychain** (default on macOS) or derived from a Master Password (`>= 12` chars) via **Argon2id** (default) / **scrypt** (`vault.json` never stores plaintext passwords, KEKs, or raw DEKs).
    - AI Agents and MCP `vault_list_capabilities` receive **only** `{{vault.*}}` placeholders, `last4` character tails, and policy summaries—never raw secrets.
    - `scrubResponseForAgent()` (`responseScrubber.ts`) strips raw, JSON-escaped, URL-encoded, and Base64/Base64url secret variants plus common token patterns from upstream HTTP responses before returning text to the Agent *(defense-in-depth layer, not the core security boundary)*.
-3. **Pluggable `VaultBackend` Abstraction (3-Tier)**:
-   - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, stored in `~/.agent-key-vault/vault.json` (managed by `vaultd` / CLI / MCP). *Not a hardware TEE.*
-   - **`remote-isolated-proxy` (Self-Hosted Isolated Proxy)**: Standalone HTTP/HTTPS/Docker daemon (`dist/daemon/server.mjs`) running on loopback or a separate container, LAN host, or cloud server (e.g. Aliyun ECS) with Admin/Agent role-separated Bearer tokens—serving the Thin Web Control Plane and isolating keys/DEK from the local Agent's OS user.
-   - **`t3-remote-unattested` / `t3-hardware-tee` (Terminal 3 via lazy-loaded `@terminal3/t3n-sdk`)**: Connects to a Terminal 3 node (`testnet` / `sandbox` / `production`). Labeled as **TEE** (`t3-hardware-tee`) **only** when a pinned `TrustAnchor` is present and hardware attestation verification (`verifyDkgAttestation` / attested `T3nClient.handshake()`) succeeds; otherwise labeled `T3 Remote (Unattested)`.
-4. **Hash-Chained & Signed Audit Log (`vault.json.audit.json`)**: Every vault change, allowed request, and policy denial is appended to a separated **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256** (with full state-machine logging: `REQUEST_INTENT` → `REQUEST_STARTED` → `COMPLETED` / `FAILED` / `DENIED` / `UNKNOWN`, plus startup dangling-intent recovery). Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when verified against an externally stored head hash or attested remote TEE signer).
+3. **Authoritative `vaultd` Kernel & Per-Credential Profiles**:
+   - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, stored in `~/.agent-key-vault/vault.json` and executed inside `vaultd` (`AuthorityKernel` + single-use `ExecutionPermit`). *Not a hardware TEE.*
+   - **`remote-storage` (Ciphertext CAS Store)**: Optional remote encrypted envelope store (`RemoteCiphertextStoreProvider`) storing ONLY ciphertext + CAS `etag`—never holding KEK/DEK or unsealing secrets remotely.
+   - **`t3-remote-unattested` / `t3-hardware-tee` (`t3-cloud` via lazy-loaded `@terminal3/t3n-sdk`)**: Connects to a Terminal 3 node (`testnet` / `sandbox` / `production`). Labeled as **TEE** (`t3-hardware-tee`) **only** when a pinned `TrustAnchor` is present and hardware attestation verification (`verifyDkgAttestation` / attested `T3nClient.handshake()`) succeeds; otherwise labeled `Terminal 3 Provider (Attestation not verified · Fail Closed)`.
+   - **Self-Hosted Isolated `vaultd`**: Standalone HTTP/HTTPS/Docker daemon (`dist/daemon/server.mjs`) running on loopback or a separate container, LAN host, or cloud server with Admin/Agent role-separated Bearer tokens (`POST /v1/ui/session` short-lived UI sessions; no `sessionStorage` token persistence).
+4. **Hash-Chained & Signed Audit Log (`vault.json.audit.json`)**: Every vault change, allowed request, policy denial, and migration is appended to a separated **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256** (guaranteeing single terminal per `intentSeq` across `REQUEST_INTENT` → `REQUEST_STARTED` → `COMPLETED` / `FAILED` / `DENIED` / `UNKNOWN`, plus startup recovery and cursor pagination). Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when compared against externally exported JSON proofs).
 
 ---
 
@@ -96,7 +97,7 @@ Then pick the scenario you need:
 | **1. Authoritative Daemon + Web Control Plane + MCP** *(Most Common)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | Starts `vaultd` (`http://127.0.0.1:8787`) serving the Thin Web Control Plane and authoritative vault runtime, plus builds `dist/mcp/server.mjs` for your IDE MCP config. |
 | **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP/HTTPS proxy daemon (`dist/daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
 | **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist/cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation via `vaultd` (fails closed if `vaultd` is stopped unless `--offline` is passed). |
-| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, 5-module architecture boundary check (`check:arch`), Vitest suite, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
+| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, boundary & capability coverage checks (`check:arch`), 65 Vitest tests, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
 
 ---
 
@@ -109,10 +110,10 @@ npm run build
 npm run daemon
 ```
 Then open `http://127.0.0.1:8787` in your browser:
-- `vaultd` serves the Thin Web Control Plane (`dist/`) directly and auto-connects on loopback (`127.0.0.1`). All encryption, OS Keychain / Master Password unlocking, DNS pinning, rate limits, and audit logging execute **strictly inside Node.js `vaultd`**—nothing sensitive runs in the browser.
-- Supports **Lock**, **Idle Auto-Lock**, **Change Master Password** (re-wraps DEK only without re-encrypting every secret), and **Rotate DEK** from the header **Lock** / **Keys** controls.
+- `vaultd` serves the Thin Web Control Plane (`dist/web/`) directly and auto-connects on loopback (`127.0.0.1`) with short-lived in-memory UI sessions (`/v1/ui/session`; no raw Admin tokens in `sessionStorage`). All encryption, OS Keychain / Master Password unlocking, DNS pinning, rate limits, and audit logging execute **strictly inside Node.js `vaultd`**.
+- Supports **Lock** (confirmed asynchronously with `ExecutionPermit` revocation), **Idle Auto-Lock** (with explicit confirmation before disabling), **Change Master Password** (re-wraps DEK only), and **Rotate DEK** from **Lock** / **Keys**.
 - For UI hot-reload development, run `npm run daemon` in one terminal and `npm run dev` in another (`vite.config.ts` proxies `/v1` to `http://127.0.0.1:8787`).
-- Click **Add Secret** to store any API key or token, customize **Allowed Hosts** and **Allowed Path Prefixes**, and use **Test Rule** on any credential card to dry-run `GET` / `DELETE` / exfiltration requests.
+- Click **Add Secret** to store any API key or token, customize **Allowed Hosts** and **Allowed Path Prefixes**, click **Test Rule** for zero-unseal / zero-send **Dry-Run Policy Check** (`validated-not-sent`), open **MCP Setup** for copy-ready absolute paths (`/v1/setup/mcp`), and open **Profiles & Providers** to configure `defaultProfileId` (for newly created secrets) or migrate individual credentials.
 
 ### 2. Local MCP Server (For Cursor, Claude Desktop, Antigravity, etc.)
 Build the standalone MCP server bundle:
@@ -137,8 +138,8 @@ This outputs `dist/mcp/server.mjs`. Add it to your MCP client configuration (e.g
 
 #### MCP Tools Provided
 - `vault_list_capabilities`: Returns credential IDs, `{{vault.*}}` placeholders, allowed hosts, path prefixes, and policy summaries (no plaintext).
-- `vault_http_request`: Executes an outbound HTTPS request after enforcing Read-Only / No-Delete and Egress Allowlist checks, scrubs echoed secrets, and records a signed audit entry.
-- `vault_audit_recent`: Returns recent audit log entries plus SHA-256 / ECDSA chain verification status.
+- `vault_http_request`: Executes an outbound HTTPS request after enforcing Read-Only / No-Delete and Egress Allowlist checks, scrubs echoed secrets, and records a signed audit entry bound to the authenticated token `ActorContext`.
+- `vault_audit_recent`: Queries caller-scoped audit entries via `/v1/audit/self` (Agent tokens only see their own session/actor records; full Admin audit & ledger verification remain restricted to Admin tokens).
 
 ### 3. Vault CLI (`lock`, `unlock`, `passwd`, `rotate-dek`)
 Build and run the Vault CLI (`dist/cli/vault.mjs`):
@@ -153,7 +154,7 @@ node dist/cli/vault.mjs rotate-dek        # Rotate DEK & re-encrypt all secrets 
 ```
 
 ### 4. Connecting to Remote `vaultd` Instances
-Click the daemon status button in the top-right header to switch between your local loopback `vaultd` (`http://127.0.0.1:8787`) and any remote TLS-protected `vaultd` (`https://your-host:8787`) with an Admin Bearer Token.
+Click the top-right **Profiles & Providers** pill (`Default: local-vault`) → **Authority Host** tab to connect the Control Plane UI to a remote TLS-protected `vaultd` (`https://your-host:8787`) with an Admin Bearer Token (held strictly in JS memory for the active tab).
 
 ---
 
