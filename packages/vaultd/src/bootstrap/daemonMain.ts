@@ -1,139 +1,176 @@
+import { randomBytes } from "node:crypto";
+import { unlinkSync, writeFileSync } from "node:fs";
+import * as http from "node:http";
+import * as https from "node:https";
 import { pathToFileURL } from "node:url";
-import { LocalProfileProvider } from "@agent-key-vault/profile-local";
+import { isLoopbackHostname } from "@agent-key-vault/client-vaultd-api";
+import type { VaultStorePort } from "@agent-key-vault/profile-spi";
 import {
-  MemoryCiphertextCasStore,
-  RemoteCiphertextStoreProvider,
-} from "@agent-key-vault/profile-remote-storage";
-import { T3ProfileProvider } from "@agent-key-vault/profile-t3";
-import type { ProfileExecutionRequest, VaultStorePort } from "@agent-key-vault/profile-spi";
-import { startIsolatedDaemon } from "../api/server";
-import type { EnclaveVault } from "../application/enclaveVault";
-import type { HttpMethod } from "../domain/types";
-import { ProfileRouter } from "../profiles/profileRouter";
-import type { VaultBackendRegistry } from "../profiles/vaultBackend";
+  createGatewayHandler,
+  resolveDaemonServerTransport,
+  resolveDefaultWebDistDir,
+} from "../gateway";
+import {
+  createFileAuthorityDatabase,
+  createNodeDnsResolver,
+  createNodeKeychainProvider,
+  createNodePinnedFetch,
+  getDefaultVaultFilePath,
+} from "../infrastructure";
+import { createAuthorityRuntime } from "./authorityRuntime";
 
-export interface ProfileRouterBootstrapOptions {
+export interface StartDaemonBootstrapOptions {
   remoteStorePort?: VaultStorePort;
+  vaultFilePath?: string;
 }
 
-export function createDefaultProfileRouter(
-  vault: EnclaveVault,
-  registry: VaultBackendRegistry,
-  bootstrapOptions: ProfileRouterBootstrapOptions = {}
-): ProfileRouter {
-  const router = new ProfileRouter();
-  vault.setDefaultProfileIdResolver(() => router.getDefaultProfileId());
+export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions = {}) {
+  const vaultPath = bootstrap.vaultFilePath || getDefaultVaultFilePath();
+  const database = createFileAuthorityDatabase(vaultPath);
+  const keychain = createNodeKeychainProvider();
+  const idleTimeoutMs = process.env.AGENT_VAULT_IDLE_MS
+    ? Number(process.env.AGENT_VAULT_IDLE_MS)
+    : undefined;
 
-  const executeLocalTransport = async (req: ProfileExecutionRequest) => {
-    const res = await vault.executeWithEnclaveProxy({
-      credentialId: req.credential.credentialId,
-      actor: req.actorContext?.actorId ?? "vaultd:profile-local",
-      actorContext: req.actorContext,
-      stepTitle: `Local SPI: ${req.method} ${req.url}`,
-      method: req.method as HttpMethod,
-      url: req.url,
-      headers: req.headers,
-      body: req.body,
-      timeoutMs: req.timeoutMs,
-      dryRun: req.dryRun,
-      executionMode: "local-vault",
-    });
-    return {
-      status: res.statusCode,
-      body: res.sanitizedBody,
-      outcome: res.outcome,
-      sent: res.sent,
-      retryDisposition: res.retryDisposition,
-      headers: {
-        "x-akv-allowed": String(res.allowed),
-        "x-akv-audit-seq": String(res.trace.auditSeq),
-        "x-akv-audit-hash": res.trace.auditHash,
-        "x-akv-deny-reason": res.denyReason ?? "",
-        "x-akv-outcome": res.outcome,
-        "x-akv-sent": String(res.sent),
-        "x-akv-retry-disposition": res.retryDisposition,
-      },
-    };
+  const adminToken =
+    process.env.AGENT_VAULT_ADMIN_TOKEN || randomBytes(32).toString("base64url");
+  const agentToken =
+    process.env.AGENT_VAULT_AGENT_TOKEN || randomBytes(32).toString("base64url");
+
+  const runtime = createAuthorityRuntime({
+    database,
+    keychain,
+    idleTimeoutMs: Number.isFinite(idleTimeoutMs) ? idleTimeoutMs : undefined,
+    dnsResolver: createNodeDnsResolver(),
+    pinnedFetch: createNodePinnedFetch(),
+    remoteStorePort: bootstrap.remoteStorePort,
+    adminToken,
+    agentToken,
+    vaultFilePath: vaultPath,
+  });
+
+  await runtime.identity.load();
+
+  const recovered = await runtime.audit.recoverDanglingIntents("vaultd:startup-recovery");
+  if (recovered.length > 0) {
+    console.error(
+      `[agent-vault-daemon] Recovered ${recovered.length} dangling audit intent(s) as UNKNOWN`
+    );
+  }
+
+  const status = await runtime.lifecycle.getStatus();
+  if (status.initialized) {
+    if (status.kdfAlgorithm === "os-keychain") {
+      await runtime.lifecycle.unlock();
+      console.error(`[agent-vault-daemon] Unlocked via system keychain (${vaultPath})`);
+    } else if (process.env.AGENT_VAULT_PASSWORD) {
+      await runtime.lifecycle.unlock(process.env.AGENT_VAULT_PASSWORD);
+      console.error(
+        `[agent-vault-daemon] Unlocked via AGENT_VAULT_PASSWORD (${vaultPath})`
+      );
+    } else {
+      console.error(
+        `[agent-vault-daemon] Vault is locked (${vaultPath}). Unlock via Admin API or AGENT_VAULT_PASSWORD.`
+      );
+    }
+  } else {
+    console.error(
+      `[agent-vault-daemon] Vault not initialized (${vaultPath}). Initialize via Admin API or CLI.`
+    );
+  }
+
+  if (!process.env.AGENT_VAULT_ADMIN_TOKEN) {
+    console.error(`[agent-vault-daemon] Generated Admin Token: ${adminToken}`);
+  }
+  if (!process.env.AGENT_VAULT_AGENT_TOKEN) {
+    console.error(`[agent-vault-daemon] Generated Agent Token: ${agentToken}`);
+  }
+
+  const allowedCorsOrigins = (process.env.AGENT_VAULT_CORS_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const host = process.env.AGENT_VAULT_HOST || "127.0.0.1";
+  const port = Number(process.env.AGENT_VAULT_PORT || "8787");
+  const transport = resolveDaemonServerTransport(host, {
+    certPath: process.env.AGENT_VAULT_TLS_CERT,
+    keyPath: process.env.AGENT_VAULT_TLS_KEY,
+    allowInsecureHttp: process.env.AGENT_VAULT_ALLOW_INSECURE_HTTP === "1",
+  });
+
+  const webDistDir = resolveDefaultWebDistDir();
+  const handler = createGatewayHandler({
+    core: runtime.coreTransport,
+    allowedCorsOrigins,
+    webDistDir,
+    loopbackAdminToken: adminToken,
+    injectLoopbackAdminToken: isLoopbackHostname(host),
+    agentId: process.env.AGENT_VAULT_AGENT_ID,
+  });
+
+  const server =
+    transport.protocol === "https"
+      ? https.createServer({ cert: transport.cert, key: transport.key }, (req, res) => {
+          void handler(req, res);
+        })
+      : http.createServer((req, res) => {
+          void handler(req, res);
+        });
+
+  const discoveryPath = `${vaultPath}.vaultd.json`;
+  const cleanupDiscovery = () => {
+    try {
+      unlinkSync(discoveryPath);
+    } catch {
+      // ignore
+    }
   };
 
-  const localProvider = new LocalProfileProvider({
-    isUnlocked: () => !vault.isLocked(),
-    executeLocal: executeLocalTransport,
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    server.once("error", (err) => {
+      cleanupDiscovery();
+      rejectPromise(err);
+    });
+    server.listen(port, host, () => {
+      const addr = server.address();
+      const boundPort = addr && typeof addr !== "string" ? addr.port : port;
+      const baseUrl = `${transport.protocol}://${host === "0.0.0.0" ? "127.0.0.1" : host}:${boundPort}`;
+      try {
+        writeFileSync(
+          discoveryPath,
+          JSON.stringify(
+            {
+              pid: process.pid,
+              baseUrl,
+              adminToken,
+              agentToken,
+              startedAtMs: Date.now(),
+            },
+            null,
+            2
+          ),
+          { encoding: "utf8", mode: 0o600 }
+        );
+      } catch {
+        // Ignore discovery write failure on read-only paths
+      }
+      console.error(`[agent-vault-daemon] Listening on ${baseUrl}`);
+      resolvePromise();
+    });
   });
 
-  const remoteStore =
-    bootstrapOptions.remoteStorePort ??
-    (process.env.AGENT_VAULT_REMOTE_STORAGE_MEMORY === "1"
-      ? new MemoryCiphertextCasStore()
-      : undefined);
-
-  const remoteStorageProvider = new RemoteCiphertextStoreProvider({
-    profileId: "remote-storage",
-    displayName: "Remote Ciphertext Store (Envelope CAS Only)",
-    endpointLabel: process.env.AGENT_VAULT_REMOTE_STORAGE_LABEL,
-    storePort: remoteStore,
-    executeWithLocalAuthority: async (req) => {
-      const res = await executeLocalTransport(req);
-      return {
-        ...res,
-        evidence: {
-          effectiveProfileId: "remote-storage",
-          executionMode: "local-vault",
-          attested: false,
-          outcome: res.outcome,
-          sent: res.sent,
-          retryDisposition: res.retryDisposition,
-        },
-      };
-    },
+  server.on("close", cleanupDiscovery);
+  process.once("SIGINT", () => {
+    cleanupDiscovery();
+    process.exit(0);
+  });
+  process.once("SIGTERM", () => {
+    cleanupDiscovery();
+    process.exit(0);
   });
 
-  const t3Provider = new T3ProfileProvider({
-    isConnected: () => {
-      const st = registry.getBackend().getStatus();
-      return st.kind === "t3-cloud" && st.connected;
-    },
-    isAttested: () => {
-      const st = registry.getBackend().getStatus();
-      return st.kind === "t3-cloud" && st.connected && st.hardwareTeeAttested;
-    },
-    getAttestationIdentity: () => registry.getBackend().getStatus().t3nState.did,
-    executeRemoteTee: async (req: ProfileExecutionRequest) => {
-      const res = await registry.getBackend().executeProxy({
-        credentialId: req.credential.credentialId,
-        actor: req.actorContext?.actorId ?? "vaultd:profile-t3",
-        actorContext: req.actorContext,
-        stepTitle: `T3 SPI: ${req.method} ${req.url}`,
-        method: req.method as HttpMethod,
-        url: req.url,
-        headers: req.headers,
-        body: req.body,
-        timeoutMs: req.timeoutMs,
-        dryRun: req.dryRun,
-      });
-      return {
-        status: res.statusCode,
-        body: res.sanitizedBody,
-        outcome: res.outcome,
-        sent: res.sent,
-        retryDisposition: res.retryDisposition,
-        headers: {
-          "x-akv-allowed": String(res.allowed),
-          "x-akv-audit-seq": String(res.trace.auditSeq),
-          "x-akv-audit-hash": res.trace.auditHash,
-          "x-akv-deny-reason": res.denyReason ?? "",
-          "x-akv-outcome": res.outcome,
-          "x-akv-sent": String(res.sent),
-          "x-akv-retry-disposition": res.retryDisposition,
-        },
-      };
-    },
-  });
-
-  router.register(localProvider);
-  router.register(remoteStorageProvider);
-  router.register(t3Provider);
-  return router;
+  return server;
 }
 
 if (
@@ -141,7 +178,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  startIsolatedDaemon({ createProfileRouter: createDefaultProfileRouter }).catch((err) => {
+  startIsolatedDaemon().catch((err) => {
     console.error("[agent-vault-daemon] Fatal error:", err);
     process.exit(1);
   });

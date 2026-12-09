@@ -1,18 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { TokenScope } from "@agent-key-vault/client-vaultd-api";
+import { SessionRepository, type TokenSessionRecord } from "./sessionRepository";
 
-export interface TokenSessionRecord {
-  sessionId: string;
-  label: string;
-  scope: TokenScope;
-  tokenHash: string;
-  createdAtMs: number;
-  expiresAtMs?: number;
-  revokedAtMs?: number;
-  lastUsedAtMs?: number;
-}
-
-export type RedactedTokenSession = Omit<TokenSessionRecord, "tokenHash">;
+export type { TokenSessionRecord };
+export type RedactedTokenSession = Omit<TokenSessionRecord, "tokenHash" | "bootstrap">;
 
 export interface IssuedTokenSession {
   token: string;
@@ -30,12 +21,40 @@ function safeHexEquals(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+function toRedacted(record: TokenSessionRecord): RedactedTokenSession {
+  const { tokenHash: _h, bootstrap: _b, ...rest } = record;
+  return rest;
+}
+
 /**
- * Authoritative Token / Session / Scope manager for vaultd (AR-P1-02).
- * Supports issuance, TTL expiration, explicit revocation, rotation, and last-used tracking.
+ * Authoritative Token / Session / Scope service for vaultd (A05).
+ * Supports persistent non-bootstrap sessions across daemon restarts,
+ * TTL expiration, explicit revocation, rotation, and last-used tracking.
  */
 export class TokenSessionManager {
   private readonly sessions = new Map<string, TokenSessionRecord>();
+  private readonly repository: SessionRepository;
+
+  constructor(repository: SessionRepository = new SessionRepository()) {
+    this.repository = repository;
+  }
+
+  async loadPersistedSessions(): Promise<void> {
+    const persisted = await this.repository.loadSessions();
+    for (const rec of persisted) {
+      if (!this.sessions.has(rec.sessionId)) {
+        this.sessions.set(rec.sessionId, rec);
+      }
+    }
+  }
+
+  private schedulePersist(): void {
+    void this.repository.saveSessions(Array.from(this.sessions.values()));
+  }
+
+  flushPersistence(): Promise<void> {
+    return this.repository.flush();
+  }
 
   registerBootstrapToken(params: {
     token: string;
@@ -52,10 +71,10 @@ export class TokenSessionManager {
       tokenHash: sha256(params.token),
       createdAtMs: nowMs,
       expiresAtMs: params.expiresAtMs,
+      bootstrap: true,
     };
     this.sessions.set(sessionId, record);
-    const { tokenHash: _h, ...redacted } = record;
-    return redacted;
+    return toRedacted(record);
   }
 
   issueSession(params: {
@@ -78,8 +97,8 @@ export class TokenSessionManager {
           : undefined,
     };
     this.sessions.set(sessionId, record);
-    const { tokenHash: _h, ...session } = record;
-    return { token, session };
+    this.schedulePersist();
+    return { token, session: toRedacted(record) };
   }
 
   authenticate(rawToken: string, nowMs = Date.now()): RedactedTokenSession | null {
@@ -90,8 +109,10 @@ export class TokenSessionManager {
       if (record.revokedAtMs !== undefined) return null;
       if (record.expiresAtMs !== undefined && nowMs > record.expiresAtMs) return null;
       record.lastUsedAtMs = nowMs;
-      const { tokenHash: _h, ...session } = record;
-      return session;
+      if (!record.bootstrap) {
+        this.schedulePersist();
+      }
+      return toRedacted(record);
     }
     return null;
   }
@@ -101,9 +122,9 @@ export class TokenSessionManager {
     if (!record) return null;
     if (record.revokedAtMs === undefined) {
       record.revokedAtMs = Date.now();
+      this.schedulePersist();
     }
-    const { tokenHash: _h, ...session } = record;
-    return session;
+    return toRedacted(record);
   }
 
   rotateSession(sessionId: string, ttlMs?: number): IssuedTokenSession | null {
@@ -122,6 +143,6 @@ export class TokenSessionManager {
   }
 
   listSessions(): RedactedTokenSession[] {
-    return Array.from(this.sessions.values()).map(({ tokenHash: _h, ...rest }) => rest);
+    return Array.from(this.sessions.values()).map(toRedacted);
   }
 }

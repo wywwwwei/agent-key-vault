@@ -1,53 +1,44 @@
-import { AuditLedger, AuditLedgerAdapter } from "../domain/auditLedger";
+import type { VaultInitOptions, VaultLockStatus } from "@agent-key-vault/client-vaultd-api";
 import {
-  Argon2idParams,
+  type Argon2idParams,
   base64ToBytes,
   bytesToBase64,
   DEFAULT_ARGON2ID_PARAMS,
   DEFAULT_SCRYPT_PARAMS,
   deriveKekArgon2id,
   deriveKekScrypt,
-  EnclaveSigningIdentity,
+  type EnclaveSigningIdentity,
   generateEnclaveSigningIdentity,
   importAesKeyFromRawBytes,
   importSigningIdentity,
   randomBytes,
-  ScryptParams,
+  type ScryptParams,
   sealWithAesGcm,
   unsealWithAesGcm,
   unwrapDekWithKek,
   wrapDekWithKek,
   zeroizeBytes,
-} from "../domain/crypto";
-import { BrowserBridgeKeychainProvider, KeychainProvider } from "../infrastructure/keychainTypes";
+} from "../../infrastructure/cryptoPrimitives";
 import {
-  KeyValueStore,
-  unifiedStorage,
-  VAULT_AUDIT_JOURNAL_STORAGE_KEY,
-  VAULT_ENVELOPE_STORAGE_KEY,
-} from "../infrastructure/storage";
-import {
-  AuditEntry,
   InvalidMasterPasswordError,
-  KdfConfig,
-  SealedSecretRecord,
   VaultAlreadyInitializedError,
   VaultCorruptedError,
-  VaultEnvelopeV2,
   VaultError,
   VaultLockedError,
-  VaultLockStatus,
-  VaultNotInitializedError,
-} from "../domain/types";
+} from "../../infrastructure/errors";
+import { type KeychainProvider, MemoryKeychainProvider } from "../../infrastructure/keychainTypes";
+import type { KeyValueStore } from "../../infrastructure/storage";
+import type { KdfConfig, SealedSecretRecord, VaultEnvelopeV2 } from "../../infrastructure/vaultTypes";
+import { LifecycleRepository } from "./lifecycleRepository";
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
-export const MIN_MASTER_PASSWORD_LENGTH = 12;
+export const MIN_MASTER_PASSWORD_LENGTH = 8;
 
-export interface VaultInitOptions {
-  mode?: "keychain" | "password";
-  masterPassword?: string;
-  kdfAlgorithm?: "argon2id" | "scrypt";
-  account?: string;
+export interface LifecycleMutationAuditEvent {
+  method: string;
+  targetUrl: string;
+  policySummary: string;
+  requestPayloadForDigest: unknown;
 }
 
 export interface VaultLifecycleOptions {
@@ -56,30 +47,8 @@ export interface VaultLifecycleOptions {
   argon2idParams?: Argon2idParams;
   scryptParams?: ScryptParams;
   onLockChange?: (locked: boolean) => void;
-}
-
-export function assertValidEnvelope(raw: unknown): VaultEnvelopeV2 {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new VaultCorruptedError("Vault envelope is not a JSON object.");
-  }
-  const env = raw as Partial<VaultEnvelopeV2>;
-  if (env.version !== 2) {
-    throw new VaultCorruptedError(`Unsupported or corrupted vault version: ${String(env.version)}`);
-  }
-  if (!env.kdf || typeof env.kdf.algorithm !== "string" || typeof env.kdf.saltB64 !== "string") {
-    throw new VaultCorruptedError("Vault envelope is missing valid KDF configuration.");
-  }
-  if (
-    !env.wrappedDek ||
-    typeof env.wrappedDek.ciphertextB64 !== "string" ||
-    typeof env.wrappedDek.nonceB64 !== "string"
-  ) {
-    throw new VaultCorruptedError("Vault envelope is missing wrappedDek.");
-  }
-  if (!Array.isArray(env.secrets)) {
-    throw new VaultCorruptedError("Vault envelope secrets field must be an array.");
-  }
-  return env as VaultEnvelopeV2;
+  onMutationAudit?: (event: LifecycleMutationAuditEvent) => Promise<void>;
+  withTransaction?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
 /**
@@ -88,16 +57,15 @@ export function assertValidEnvelope(raw: unknown): VaultEnvelopeV2 {
  * - Random 256-bit DEK wrapping/unwrapping
  * - Lock/unlock state & idle auto-lock timer
  * - Master password change (DEK re-wrap only) and DEK rotation
- * - Atomic envelope persistence & AuditLedgerAdapter binding
  */
-export class VaultLifecycleManager {
-  readonly store: KeyValueStore;
+export class VaultLifecycleService {
+  readonly repository: LifecycleRepository;
   readonly keychain: KeychainProvider;
-  readonly ledger: AuditLedger;
 
   private readonly argon2idParams: Argon2idParams;
   private readonly scryptParams: ScryptParams;
-  private readonly onLockChange?: (locked: boolean) => void;
+  private onLockChange?: (locked: boolean) => void;
+  private onMutationAudit?: (event: LifecycleMutationAuditEvent) => Promise<void>;
 
   private dekKey: CryptoKey | null = null;
   private signingIdentity: EnclaveSigningIdentity | null = null;
@@ -105,93 +73,43 @@ export class VaultLifecycleManager {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private autoLockAtMs: number | null = null;
 
-  constructor(store: KeyValueStore = unifiedStorage, options: VaultLifecycleOptions = {}) {
-    this.store = store;
-    this.keychain = options.keychain ?? new BrowserBridgeKeychainProvider();
+  constructor(storeOrRepo?: KeyValueStore | LifecycleRepository, options: VaultLifecycleOptions = {}) {
+    this.repository =
+      storeOrRepo instanceof LifecycleRepository
+        ? storeOrRepo
+        : new LifecycleRepository(storeOrRepo, options.withTransaction);
+    this.keychain = options.keychain ?? new MemoryKeychainProvider(false);
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.argon2idParams = options.argon2idParams ?? DEFAULT_ARGON2ID_PARAMS;
     this.scryptParams = options.scryptParams ?? DEFAULT_SCRYPT_PARAMS;
     this.onLockChange = options.onLockChange;
-
-    const adapter: AuditLedgerAdapter = {
-      getEntries: async () => {
-        const rawJournal = await this.store.getItem(VAULT_AUDIT_JOURNAL_STORAGE_KEY);
-        if (rawJournal) {
-          const parsed = JSON.parse(rawJournal) as { entries?: AuditEntry[] };
-          return Array.isArray(parsed.entries) ? parsed.entries : [];
-        }
-        // Fallback migration for legacy vaults where entries lived inside vault.json
-        const env = await this.readEnvelopeOptional();
-        return env?.audit?.entries ?? [];
-      },
-      appendEntry: async (entry: AuditEntry) => {
-        if (this.store.updateItem) {
-          await this.store.updateItem(VAULT_AUDIT_JOURNAL_STORAGE_KEY, (current) => {
-            const parsed = current ? (JSON.parse(current) as { entries?: AuditEntry[] }) : {};
-            const existing = Array.isArray(parsed.entries) ? parsed.entries : [];
-            return JSON.stringify({ version: 1, entries: [...existing, entry] });
-          });
-          return;
-        }
-        const rawJournal = await this.store.getItem(VAULT_AUDIT_JOURNAL_STORAGE_KEY);
-        let existing: AuditEntry[] = [];
-        if (rawJournal) {
-          const parsed = JSON.parse(rawJournal) as { entries?: AuditEntry[] };
-          existing = Array.isArray(parsed.entries) ? parsed.entries : [];
-        } else {
-          const env = await this.readEnvelopeOptional();
-          existing = env?.audit?.entries ?? [];
-        }
-        await this.store.setItem(
-          VAULT_AUDIT_JOURNAL_STORAGE_KEY,
-          JSON.stringify({ version: 1, entries: [...existing, entry] })
-        );
-      },
-      getSignerIdentity: async () => {
-        if (!this.signingIdentity) {
-          throw new VaultLockedError("Vault must be unlocked to sign new audit entries.");
-        }
-        return this.signingIdentity;
-      },
-      clearEntries: async () => {
-        await this.store.setItem(
-          VAULT_AUDIT_JOURNAL_STORAGE_KEY,
-          JSON.stringify({ version: 1, entries: [] })
-        );
-      },
-    };
-
-    this.ledger = new AuditLedger(store, adapter);
+    this.onMutationAudit = options.onMutationAudit;
   }
 
-  async readEnvelopeOptional(): Promise<VaultEnvelopeV2 | null> {
-    const raw = await this.store.getItem(VAULT_ENVELOPE_STORAGE_KEY);
-    if (!raw) return null;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (err) {
-      throw new VaultCorruptedError(
-        `Stored vault JSON is corrupted: ${err instanceof Error ? err.message : String(err)}`
-      );
+  setOnMutationAudit(handler: (event: LifecycleMutationAuditEvent) => Promise<void>): void {
+    this.onMutationAudit = handler;
+  }
+
+  setOnLockChange(handler: (locked: boolean) => void): void {
+    const prev = this.onLockChange;
+    this.onLockChange = prev
+      ? (locked) => {
+          prev(locked);
+          handler(locked);
+        }
+      : handler;
+  }
+
+  async requireSigningIdentity(): Promise<EnclaveSigningIdentity> {
+    if (!this.signingIdentity) {
+      throw new VaultLockedError("Vault must be unlocked to sign audit entries.");
     }
-    return assertValidEnvelope(parsed);
+    return this.signingIdentity;
   }
 
-  async readEnvelopeRequired(): Promise<VaultEnvelopeV2> {
-    const env = await this.readEnvelopeOptional();
-    if (!env) {
-      throw new VaultNotInitializedError();
-    }
-    return env;
-  }
-
-  async writeEnvelope(envelope: VaultEnvelopeV2): Promise<void> {
-    const nextEnv: VaultEnvelopeV2 = {
-      ...envelope,
-      revision: (envelope.revision ?? 0) + 1,
-    };
-    await this.store.setItem(VAULT_ENVELOPE_STORAGE_KEY, JSON.stringify(nextEnv));
+  async readLegacyAuditEntries(): Promise<NonNullable<VaultEnvelopeV2["audit"]>["entries"]> {
+    const env = await this.repository.readEnvelopeOptional();
+    return env?.audit?.entries ?? [];
   }
 
   private clearIdleTimer(): void {
@@ -280,7 +198,7 @@ export class VaultLifecycleManager {
   async getStatus(): Promise<VaultLockStatus> {
     const kcAvail = await this.keychain.checkAvailability();
     try {
-      const env = await this.readEnvelopeOptional();
+      const env = await this.repository.readEnvelopeOptional();
       return {
         initialized: env !== null,
         locked: this.dekKey === null,
@@ -308,8 +226,8 @@ export class VaultLifecycleManager {
     }
   }
 
-  async initialize(options: VaultInitOptions = {}): Promise<VaultLockStatus> {
-    const existing = await this.readEnvelopeOptional();
+  async initialize(options: VaultInitOptions & { account?: string } = {}): Promise<VaultLockStatus> {
+    const existing = await this.repository.readEnvelopeOptional();
     if (existing) {
       throw new VaultAlreadyInitializedError();
     }
@@ -390,22 +308,15 @@ export class VaultLifecycleManager {
         },
       };
 
-      await this.writeEnvelope(envelope);
+      await this.repository.writeEnvelope(envelope);
       this.dekKey = dekKey;
       this.signingIdentity = signingIdentity;
       this.resetIdleTimer();
       this.onLockChange?.(false);
 
-      await this.ledger.append({
-        executionMode: "local-vault",
-        actor: "user:vault-owner",
-        credentialId: "vault",
-        credentialName: "Vault Envelope",
-        placeholder: "n/a",
+      await this.onMutationAudit?.({
         method: "VAULT_INIT",
         targetUrl: "vault://local/init",
-        egressHost: "local",
-        verdict: "VAULT_MUTATION",
         policySummary: `KDF:${kdf.algorithm}`,
         requestPayloadForDigest: { action: "VAULT_INIT", algorithm: kdf.algorithm },
       });
@@ -418,7 +329,7 @@ export class VaultLifecycleManager {
   }
 
   async unlock(password?: string): Promise<VaultLockStatus> {
-    const envelope = await this.readEnvelopeRequired();
+    const envelope = await this.repository.readEnvelopeRequired();
     let kekBytes: Uint8Array | null = null;
     let dekBytes: Uint8Array | null = null;
 
@@ -481,7 +392,7 @@ export class VaultLifecycleManager {
       );
     }
 
-    const envelope = await this.readEnvelopeRequired();
+    const envelope = await this.repository.readEnvelopeRequired();
     let oldKekBytes: Uint8Array | null = null;
     let dekBytes: Uint8Array | null = null;
     let newKekBytes: Uint8Array | null = null;
@@ -514,11 +425,11 @@ export class VaultLifecycleManager {
       const prevAccount =
         envelope.kdf.algorithm === "os-keychain" ? envelope.kdf.params.account : undefined;
 
-      await this.writeEnvelope({
-        ...envelope,
+      await this.repository.mutateHeader((current) => ({
+        ...current,
         kdf: newKdf,
         wrappedDek: newWrappedDek,
-      });
+      }));
 
       if (prevAccount) {
         await this.keychain.deleteKek(prevAccount);
@@ -530,16 +441,9 @@ export class VaultLifecycleManager {
       }
 
       if (this.signingIdentity) {
-        await this.ledger.append({
-          executionMode: "local-vault",
-          actor: "user:vault-owner",
-          credentialId: "vault",
-          credentialName: "Vault Envelope",
-          placeholder: "n/a",
+        await this.onMutationAudit?.({
           method: "VAULT_PASSWD",
           targetUrl: "vault://local/password",
-          egressHost: "local",
-          verdict: "VAULT_MUTATION",
           policySummary: "DEK re-wrapped (secrets untouched)",
           requestPayloadForDigest: { action: "CHANGE_MASTER_PASSWORD" },
         });
@@ -553,7 +457,7 @@ export class VaultLifecycleManager {
 
   async rotateDek(password?: string): Promise<void> {
     const oldDekKey = this.requireUnlockedDek();
-    const envelope = await this.readEnvelopeRequired();
+    const envelope = await this.repository.readEnvelopeRequired();
 
     let kekBytes: Uint8Array | null = null;
     let newDekBytes: Uint8Array | null = null;
@@ -575,50 +479,45 @@ export class VaultLifecycleManager {
       const newDekKey = await importAesKeyFromRawBytes(newDekBytes);
       const newWrappedDek = await wrapDekWithKek(kekBytes, newDekBytes);
 
-      const rotatedSecrets: SealedSecretRecord[] = [];
-      for (const rec of envelope.secrets) {
-        const plain = await unsealWithAesGcm(oldDekKey, rec.ciphertextB64, rec.nonceB64);
-        const sealed = await sealWithAesGcm(newDekKey, plain);
-        rotatedSecrets.push({
-          ...rec,
-          ciphertextB64: sealed.ciphertextB64,
-          nonceB64: sealed.nonceB64,
-          updatedAtMs: Date.now(),
-        });
-      }
-
-      const wrappedSigningPrivateKey = this.signingIdentity
-        ? await sealWithAesGcm(newDekKey, JSON.stringify(this.signingIdentity.privateKeyJwk))
-        : envelope.audit?.wrappedSigningPrivateKey;
-
-      await this.writeEnvelope({
-        ...envelope,
-        wrappedDek: newWrappedDek,
-        secrets: rotatedSecrets,
-        audit: {
-          signerPublicKeyJwk: envelope.audit?.signerPublicKeyJwk,
-          wrappedSigningPrivateKey,
-          entries: envelope.audit?.entries ?? [],
-        },
+      let rotatedCount = 0;
+      await this.repository.mutateHeader(async (current) => {
+        const rotatedSecrets: SealedSecretRecord[] = [];
+        for (const rec of current.secrets) {
+          const plain = await unsealWithAesGcm(oldDekKey, rec.ciphertextB64, rec.nonceB64);
+          const sealed = await sealWithAesGcm(newDekKey, plain);
+          rotatedSecrets.push({
+            ...rec,
+            ciphertextB64: sealed.ciphertextB64,
+            nonceB64: sealed.nonceB64,
+            updatedAtMs: Date.now(),
+          });
+        }
+        rotatedCount = rotatedSecrets.length;
+        const wrappedSigningPrivateKey = this.signingIdentity
+          ? await sealWithAesGcm(newDekKey, JSON.stringify(this.signingIdentity.privateKeyJwk))
+          : current.audit?.wrappedSigningPrivateKey;
+        return {
+          ...current,
+          wrappedDek: newWrappedDek,
+          secrets: rotatedSecrets,
+          audit: {
+            signerPublicKeyJwk: current.audit?.signerPublicKeyJwk,
+            wrappedSigningPrivateKey,
+            entries: current.audit?.entries ?? [],
+          },
+        };
       });
 
       this.dekKey = newDekKey;
       this.resetIdleTimer();
 
-      await this.ledger.append({
-        executionMode: "local-vault",
-        actor: "user:vault-owner",
-        credentialId: "vault",
-        credentialName: "Vault Envelope",
-        placeholder: "n/a",
+      await this.onMutationAudit?.({
         method: "VAULT_ROTATE_DEK",
         targetUrl: "vault://local/dek",
-        egressHost: "local",
-        verdict: "VAULT_MUTATION",
-        policySummary: `Rotated DEK across ${rotatedSecrets.length} secrets`,
+        policySummary: `Rotated DEK across ${rotatedCount} secrets`,
         requestPayloadForDigest: {
           action: "ROTATE_DEK",
-          secretCount: rotatedSecrets.length,
+          secretCount: rotatedCount,
         },
       });
     } finally {

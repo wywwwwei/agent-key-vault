@@ -1,19 +1,24 @@
-import { VaultLockedError } from "../domain/types";
+import { VaultLockedError } from "../infrastructure/errors";
 import type { AuthorityKernel } from "../kernel/authorityKernel";
+import type { AuditModule } from "../modules/audit";
+import type { CredentialsModule } from "../modules/credentials";
 import type { LifecycleModule } from "../modules/lifecycle";
 import type { MigrationModule } from "../modules/migration";
+import { summarizePolicy } from "../modules/policy";
 import type { ProfilesModule } from "../modules/profiles";
 
 export interface MigrateCredentialWorkflowDeps {
   kernel: AuthorityKernel;
   lifecycle: LifecycleModule;
+  credentials: CredentialsModule;
   profiles: ProfilesModule;
   migration: MigrationModule;
+  audit: AuditModule;
 }
 
 /**
  * Cross-module workflow orchestrating credential migration across placement Profiles:
- * Lifecycle -> MigrationLease -> Target Profile Readiness -> Material CAS Copy -> Binding Switch -> Audit.
+ * Lifecycle -> Target Profile Readiness -> Material CAS Copy -> Fenced Binding Switch -> Audit -> Rollback.
  */
 export async function migrateCredentialWorkflow(
   deps: MigrateCredentialWorkflowDeps,
@@ -37,10 +42,14 @@ export async function migrateCredentialWorkflow(
       return deps.migration.migrateCredential({
         credentialId: params.credentialId,
         targetProfileId: params.targetProfileId,
+        actor: params.actor,
+        getSealedRecord: (id) => deps.credentials.getSealedRecordForAuthority(id),
+        summarizePolicy: (rec) => summarizePolicy(rec.policy),
         verifyTargetReady: async (pid) => {
           await deps.profiles.verifyProfileReady(pid);
         },
-        actor: params.actor,
+        commitBinding: (bindingParams) => deps.credentials.updateBindingFenced(bindingParams),
+        auditPort: deps.audit,
       });
     }
   );

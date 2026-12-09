@@ -1,33 +1,94 @@
-import type { AuditLedger } from "../domain/auditLedger";
-import { unsealWithAesGcm } from "../domain/crypto";
-import { evaluatePolicy, RateLimitStore, summarizePolicy } from "../domain/policyEngine";
-import { scrubResponseForAgent } from "../domain/responseScrubber";
+import type {
+  AuditPhase,
+  AuditVerdict,
+  CredentialPolicy,
+  EnclaveExecutionTrace,
+  ExecutionMode,
+  HttpMethod,
+  PolicyEvaluationResult,
+} from "@agent-key-vault/client-vaultd-api";
+import type { ExecutionOutcome, RetryDisposition } from "@agent-key-vault/profile-spi";
+import { unsealWithAesGcm } from "../../infrastructure/cryptoPrimitives";
+import { VaultCorruptedError } from "../../infrastructure/errors";
 import {
   DEFAULT_MAX_REDIRECTS,
   DEFAULT_MAX_REQUEST_BODY_BYTES,
   DEFAULT_MAX_RESPONSE_BODY_BYTES,
   DEFAULT_REQUEST_TIMEOUT_MS,
-  DnsLookupResult,
-  DnsResolver,
-  getUtf8ByteLength,
-  PinnedFetch,
-  PinnedFetchRequestInit,
-  readResponseTextWithLimit,
-  resolveAndValidateDns,
   ResponseTooLargeError,
-  stripCrossOriginAuthHeaders,
-} from "../domain/ssrfGuard";
-import type { RemoteProxyExecutor } from "../profiles/t3nAdapter";
-import type { ExecutionOutcome, RetryDisposition } from "@agent-key-vault/profile-spi";
-import {
-  ActorContext,
-  EnclaveExecutionTrace,
-  ExecutionMode,
-  HttpMethod,
-  PolicyEvaluationResult,
-  SealedSecretRecord,
-  VaultCorruptedError,
-} from "../domain/types";
+  type DnsLookupResult,
+  type DnsResolver,
+  type PinnedFetch,
+  type PinnedFetchRequestInit,
+} from "../../infrastructure/networkTypes";
+import type { ActorContext, SealedSecretRecord } from "../../infrastructure/vaultTypes";
+import { stripCrossOriginAuthHeaders, validateRedirectHop } from "./redirectPolicy";
+import { scrubResponseForAgent } from "./responseScrubber";
+import { getUtf8ByteLength, readResponseTextWithLimit, resolveAndValidateDns } from "./ssrfGuard";
+
+export interface RemoteProxyExecParams {
+  credentialId: string;
+  credentialName: string;
+  placeholder: string;
+  method: HttpMethod;
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  policy: CredentialPolicy;
+}
+
+export type RemoteProxyExecutor = (
+  req: RemoteProxyExecParams
+) => Promise<{ status: number; body: string }>;
+
+export interface ExecutionAuditAppendInput {
+  executionMode: ExecutionMode;
+  actor: string;
+  sessionId?: string;
+  tokenId?: string;
+  actorScope?: "admin" | "agent";
+  credentialId: string;
+  credentialName: string;
+  placeholder: string;
+  method: string;
+  targetUrl: string;
+  egressHost: string;
+  verdict: AuditVerdict;
+  phase?: AuditPhase;
+  intentSeq?: number;
+  requestedProvider?: ExecutionMode;
+  effectiveProvider?: ExecutionMode;
+  attestationIdentity?: string;
+  callerMetadata?: string;
+  statusCode?: number;
+  outcome?: ExecutionOutcome;
+  sent?: boolean;
+  denyReason?: string;
+  policySummary: string;
+  requestPayloadForDigest: unknown;
+  timestampMs?: number;
+}
+
+export interface ExecutionAuditPort {
+  append(params: ExecutionAuditAppendInput): Promise<{ seq: number; entryHash: string }>;
+}
+
+export interface ExecutionPolicyPort {
+  evaluate(
+    credentialId: string,
+    policy: CredentialPolicy,
+    method: HttpMethod,
+    targetUrl: string,
+    nowMs?: number,
+    options?: { skipRateLimit?: boolean; allowPrivateNetwork?: boolean }
+  ): PolicyEvaluationResult;
+  summarize(policy: CredentialPolicy): string;
+  consumeRateLimit?(
+    credentialId: string,
+    limitPerMinute: number,
+    nowMs?: number
+  ): Promise<boolean>;
+}
 
 export interface HttpProxyRequest {
   credentialId: string;
@@ -71,17 +132,17 @@ export interface HttpProxyResponse {
 export interface HttpProxyContext {
   dekKey: CryptoKey;
   record: SealedSecretRecord;
-  ledger: AuditLedger;
+  audit: ExecutionAuditPort;
+  policy: ExecutionPolicyPort;
   defaultDnsResolver?: DnsResolver;
   defaultPinnedFetch?: PinnedFetch;
-  rateLimitStore?: RateLimitStore;
 }
 
 export async function executeHttpProxy(
   ctx: HttpProxyContext,
   req: HttpProxyRequest
 ): Promise<HttpProxyResponse> {
-  const { dekKey, record, ledger } = ctx;
+  const { dekKey, record, audit: ledger, policy: policyPort } = ctx;
   const startMs = Date.now();
   const executionMode = req.executionMode ?? "local-vault";
   const authenticatedActor = req.actorContext?.actorId ?? req.actor;
@@ -98,7 +159,7 @@ export async function executeHttpProxy(
     ...(req.headers ?? {}),
     [record.headerName]: `${record.headerPrefix}${record.placeholder}`,
   };
-  const policySummary = summarizePolicy(record.policy);
+  const policySummary = policyPort.summarize(record.policy);
 
   const recordDenied = async (
     statusCode: number,
@@ -108,21 +169,22 @@ export async function executeHttpProxy(
     sent = false
   ): Promise<HttpProxyResponse> => {
     const reason = verdictEval.reason ?? "Blocked by Vault Policy";
-    const phase = statusCode === 504 ? "UNKNOWN" : statusCode >= 500 ? "FAILED" : "DENIED";
+    const phase: AuditPhase =
+      statusCode === 504 ? "UNKNOWN" : statusCode >= 500 ? "FAILED" : "DENIED";
     const outcome: ExecutionOutcome =
       statusCode === 504
         ? "unknown"
         : statusCode >= 500
-        ? sent
-          ? "failed-after-send"
-          : "failed-before-send"
-        : "denied";
+          ? sent
+            ? "failed-after-send"
+            : "failed-before-send"
+          : "denied";
     const retryDisposition: RetryDisposition =
       statusCode === 403 || statusCode === 413
         ? "do-not-retry"
         : statusCode >= 500 && !sent
-        ? "safe-to-retry"
-        : "requires-manual-check";
+          ? "safe-to-retry"
+          : "requires-manual-check";
     const audit = await ledger.append({
       executionMode,
       requestedProvider: executionMode,
@@ -208,21 +270,21 @@ export async function executeHttpProxy(
     );
   }
 
-  const evaluation = evaluatePolicy(
+  const evaluation = policyPort.evaluate(
     record.id,
     record.policy,
     req.method,
     req.url,
     startMs,
-    { skipRateLimit: Boolean(ctx.rateLimitStore) || Boolean(req.dryRun) }
+    { skipRateLimit: Boolean(policyPort.consumeRateLimit) || Boolean(req.dryRun) }
   );
 
   if (!evaluation.allowed) {
     return recordDenied(403, evaluation, req.url);
   }
 
-  if (ctx.rateLimitStore && !req.dryRun) {
-    const withinLimit = await ctx.rateLimitStore.consume(
+  if (policyPort.consumeRateLimit && !req.dryRun) {
+    const withinLimit = await policyPort.consumeRateLimit(
       record.id,
       record.policy.rateLimitPerMinute,
       startMs
@@ -243,7 +305,6 @@ export async function executeHttpProxy(
     }
   }
 
-  // Fail-closed guard: T3 modes must never silently fall back to local secret unsealing
   if (
     (executionMode === "t3-hardware-tee" || executionMode === "t3-remote-unattested") &&
     !req.remoteExecutor &&
@@ -264,8 +325,7 @@ export async function executeHttpProxy(
     );
   }
 
-  // Hard Dry-Run Gate (N08 / T04 / UI-P0-02):
-  // Validate policy & URL ONLY; never unseal DEK/secret, never resolve DNS, never invoke network transport.
+  // Hard Dry-Run Gate (N08 / T04): validate policy & URL only; never unseal, resolve DNS, or send.
   if (req.dryRun) {
     const dryRunIntent = await ledger.append({
       executionMode,
@@ -350,7 +410,6 @@ export async function executeHttpProxy(
     };
   }
 
-  // Two-phase audit: commit REQUEST_INTENT before any remote or upstream side effect
   const intentEntry = await ledger.append({
     executionMode,
     requestedProvider: executionMode,
@@ -373,7 +432,6 @@ export async function executeHttpProxy(
     },
   });
 
-  // Remote TEE execution path: secret is NOT unsealed locally when remoteExecutor handles it
   if (req.remoteExecutor && !req.sandboxResponder) {
     await ledger.append({
       executionMode,
@@ -533,7 +591,6 @@ export async function executeHttpProxy(
     },
   });
 
-  // Allowed: unseal AES-GCM inside the local proxy execution path ONLY
   let plaintextSecret: string;
   try {
     plaintextSecret = await unsealWithAesGcm(dekKey, record.ciphertextB64, record.nonceB64);
@@ -660,98 +717,44 @@ export async function executeHttpProxy(
             // ignore cancel error
           }
 
-          if (!followRedirects) {
+          redirectCount += 1;
+          const hopDecision = validateRedirectHop({
+            followRedirects,
+            status: resp.status,
+            location,
+            redirectCount,
+            maxRedirects,
+            currentUrl,
+            currentMethod,
+            currentBody,
+          });
+          if (!hopDecision.ok) {
             return recordDenied(
-              403,
+              hopDecision.statusCode,
               {
                 allowed: false,
-                ruleMatched: "REDIRECT_DISABLED",
-                reason: `Automatic redirects are disabled (received ${resp.status}${location ? ` -> ${location}` : ""})`,
+                ruleMatched: hopDecision.ruleMatched,
+                reason: hopDecision.reason,
                 method: currentMethod,
                 host: currentUrl.hostname.toLowerCase(),
                 path: currentUrl.pathname,
               },
-              currentUrl.toString(),
+              hopDecision.targetUrl,
               intentEntry.seq,
               true
             );
           }
-
-          if (!location) {
+          if ("terminateHere" in hopDecision) {
             statusCode = resp.status;
             rawResponseBody = "";
             break;
           }
 
-          redirectCount += 1;
-          if (redirectCount > maxRedirects) {
-            return recordDenied(
-              403,
-              {
-                allowed: false,
-                ruleMatched: "MAX_REDIRECTS_EXCEEDED",
-                reason: `Redirect limit exceeded (max ${maxRedirects} hops)`,
-                method: currentMethod,
-                host: currentUrl.hostname.toLowerCase(),
-                path: currentUrl.pathname,
-              },
-              currentUrl.toString(),
-              intentEntry.seq,
-              true
-            );
-          }
-
-          let nextUrl: URL;
-          try {
-            nextUrl = new URL(location, currentUrl);
-          } catch {
-            return recordDenied(
-              403,
-              {
-                allowed: false,
-                ruleMatched: "INVALID_REDIRECT_URL",
-                reason: `Invalid redirect Location "${location}"`,
-                method: currentMethod,
-                host: currentUrl.hostname.toLowerCase(),
-                path: currentUrl.pathname,
-              },
-              currentUrl.toString(),
-              intentEntry.seq,
-              true
-            );
-          }
-
-          if (currentUrl.protocol === "https:" && nextUrl.protocol !== "https:") {
-            return recordDenied(
-              403,
-              {
-                allowed: false,
-                ruleMatched: "HTTPS_DOWNGRADE_BLOCKED",
-                reason: `HTTPS downgrade blocked on redirect (${currentUrl.protocol} -> ${nextUrl.protocol})`,
-                method: currentMethod,
-                host: nextUrl.hostname.toLowerCase(),
-                path: nextUrl.pathname,
-              },
-              nextUrl.toString(),
-              intentEntry.seq,
-              true
-            );
-          }
-
-          const nextMethod: HttpMethod =
-            resp.status === 301 || resp.status === 302 || resp.status === 303
-              ? currentMethod === "HEAD"
-                ? "HEAD"
-                : "GET"
-              : currentMethod;
-          const nextBody =
-            nextMethod === "GET" || nextMethod === "HEAD" ? undefined : currentBody;
-
-          const hopEval = evaluatePolicy(
+          const hopEval = policyPort.evaluate(
             record.id,
             record.policy,
-            nextMethod,
-            nextUrl.toString(),
+            hopDecision.nextMethod,
+            hopDecision.nextUrl.toString(),
             Date.now(),
             { skipRateLimit: true }
           );
@@ -762,7 +765,7 @@ export async function executeHttpProxy(
                 ...hopEval,
                 reason: `Redirect blocked (${hopEval.ruleMatched}): ${hopEval.reason}`,
               },
-              nextUrl.toString(),
+              hopDecision.nextUrl.toString(),
               intentEntry.seq,
               true
             );
@@ -770,7 +773,7 @@ export async function executeHttpProxy(
 
           if (activeDnsResolver) {
             const hopDns = await resolveAndValidateDns(
-              nextUrl.hostname.toLowerCase(),
+              hopDecision.nextUrl.hostname.toLowerCase(),
               activeDnsResolver
             );
             if (!hopDns.ok) {
@@ -780,11 +783,11 @@ export async function executeHttpProxy(
                   allowed: false,
                   ruleMatched: hopDns.ruleMatched,
                   reason: `Redirect ${hopDns.reason}`,
-                  method: nextMethod,
-                  host: nextUrl.hostname.toLowerCase(),
-                  path: nextUrl.pathname,
+                  method: hopDecision.nextMethod,
+                  host: hopDecision.nextUrl.hostname.toLowerCase(),
+                  path: hopDecision.nextUrl.pathname,
                 },
-                nextUrl.toString(),
+                hopDecision.nextUrl.toString(),
                 intentEntry.seq,
                 true
               );
@@ -792,13 +795,13 @@ export async function executeHttpProxy(
             currentPinnedAddress = hopDns.pinnedAddress;
           }
 
-          if (nextUrl.origin !== currentUrl.origin) {
+          if (hopDecision.nextUrl.origin !== currentUrl.origin) {
             currentHeaders = stripCrossOriginAuthHeaders(currentHeaders, record.headerName);
           }
 
-          currentUrl = nextUrl;
-          currentMethod = nextMethod;
-          currentBody = nextBody;
+          currentUrl = hopDecision.nextUrl;
+          currentMethod = hopDecision.nextMethod;
+          currentBody = hopDecision.nextBody;
           continue;
         }
 

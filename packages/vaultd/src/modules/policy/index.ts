@@ -1,16 +1,29 @@
 import {
+  clearRateLimitWindow,
   defaultPolicyForService,
   evaluatePolicy,
-  PersistentRateLimitStore,
-  type RateLimitStore,
+  slugifyPlaceholder,
   summarizePolicy,
-} from "../../domain/policyEngine";
+  type EvaluatePolicyOptions,
+} from "./policyEngine";
+import {
+  InMemoryRateLimitStore,
+  PersistentRateLimitStore,
+  PolicyRepository,
+  RATE_LIMIT_STORAGE_KEY,
+  type RateLimitStore,
+} from "./policyRepository";
 
-export type { RateLimitStore };
+export type { EvaluatePolicyOptions, RateLimitStore };
 export {
+  clearRateLimitWindow,
   defaultPolicyForService,
   evaluatePolicy,
+  InMemoryRateLimitStore,
   PersistentRateLimitStore,
+  PolicyRepository,
+  RATE_LIMIT_STORAGE_KEY,
+  slugifyPlaceholder,
   summarizePolicy,
 };
 
@@ -22,4 +35,5 @@ export const PolicyModule = {
   evaluate: evaluatePolicy,
   defaultForService: defaultPolicyForService,
   summarize: summarizePolicy,
+  slugifyPlaceholder,
 };

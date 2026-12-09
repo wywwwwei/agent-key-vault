@@ -1,5 +1,17 @@
-import type { AuditLedger, AppendAuditParams } from "../../domain/auditLedger";
-import type { ActorContext, AuditEntry, LedgerVerificationResult } from "../../domain/types";
+import type { AuditEntry, LedgerVerificationResult } from "@agent-key-vault/client-vaultd-api";
+import type { EnclaveSigningIdentity } from "../../infrastructure/cryptoPrimitives";
+import type { KeyValueStore } from "../../infrastructure/storage";
+import type { ActorContext } from "../../infrastructure/vaultTypes";
+import {
+  AuditLedger,
+  GENESIS_HASH,
+  type AppendAuditParams,
+  type AuditLedgerAdapter,
+} from "./auditLedger";
+import { AuditRepository, type AuditCheckpoint } from "./auditRepository";
+
+export type { AppendAuditParams, AuditCheckpoint, AuditLedgerAdapter };
+export { AuditLedger, AuditRepository, GENESIS_HASH };
 
 export interface AuditPageQuery {
   cursor?: string;
@@ -15,10 +27,29 @@ export interface AuditPageResult {
 
 /**
  * Audit capability owner: Tamper-evident journal, single-terminal recovery,
- * cursor pagination, and caller-scoped queries (U06 / M03).
+ * cursor pagination, and caller-scoped queries (U01..U06 / M03).
  */
 export class AuditModule {
   constructor(private readonly ledger: AuditLedger) {}
+
+  static createWithVaultSigner(params: {
+    auditStore: KeyValueStore;
+    getSignerIdentity: () => Promise<EnclaveSigningIdentity>;
+    fallbackLegacyEntries?: () => Promise<AuditEntry[]>;
+  }): AuditModule {
+    const repo = new AuditRepository(params.auditStore, params.fallbackLegacyEntries);
+    const ledger = new AuditLedger(repo, {
+      getEntries: () => repo.getEntries(),
+      appendEntry: (entry) => repo.appendEntry(entry),
+      getSignerIdentity: () => params.getSignerIdentity(),
+      clearEntries: () => repo.clearEntries(),
+    });
+    return new AuditModule(ledger);
+  }
+
+  get underlyingLedger(): AuditLedger {
+    return this.ledger;
+  }
 
   append(params: AppendAuditParams): Promise<AuditEntry> {
     return this.ledger.append(params);
@@ -34,6 +65,10 @@ export class AuditModule {
 
   recoverDanglingIntents(actor?: string): Promise<AuditEntry[]> {
     return this.ledger.recoverDanglingIntents(actor);
+  }
+
+  clearForReset(): Promise<void> {
+    return this.ledger.clearForReset();
   }
 
   async queryAdminPage(query: AuditPageQuery = {}): Promise<AuditPageResult> {

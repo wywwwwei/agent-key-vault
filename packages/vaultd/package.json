@@ -6,11 +6,17 @@
   "exports": {
     "./bootstrap": "./src/bootstrap/index.ts",
     "./kernel": "./src/kernel/authorityKernel.ts",
-    "./workflows": "./src/workflows/executeCredentialWorkflow.ts",
-    "./api": "./src/api/index.ts",
-    "./application": "./src/application/index.ts",
-    "./domain": "./src/domain/index.ts",
-    "./profiles": "./src/profiles/index.ts",
-    "./infrastructure": "./src/infrastructure/index.ts"
+    "./workflows": "./src/workflows/index.ts",
+    "./gateway": "./src/gateway/index.ts",
+    "./runtime": "./src/runtime/index.ts",
+    "./infrastructure": "./src/infrastructure/index.ts",
+    "./modules/audit": "./src/modules/audit/index.ts",
+    "./modules/credentials": "./src/modules/credentials/index.ts",
+    "./modules/execution": "./src/modules/execution/index.ts",
+    "./modules/identity": "./src/modules/identity/index.ts",
+    "./modules/lifecycle": "./src/modules/lifecycle/index.ts",
+    "./modules/migration": "./src/modules/migration/index.ts",
+    "./modules/policy": "./src/modules/policy/index.ts",
+    "./modules/profiles": "./src/modules/profiles/index.ts"
   }
 }

@@ -1,12 +1,10 @@
 import {
   ProfileSpiError,
-  type ProfileExecutionRequest,
-  type ProfileExecutionResult,
   type ProfileHealth,
   type ProfileManifest,
   type ProfileProvider,
 } from "@agent-key-vault/profile-spi";
-import type { SealedSecretRecord } from "../domain/types";
+import { ProfileRepository } from "./profileRepository";
 
 export interface ProfileStateSnapshot {
   manifest: ProfileManifest;
@@ -15,19 +13,25 @@ export interface ProfileStateSnapshot {
 }
 
 /**
- * Resolves each credential's persistent `credentialBinding.profileId` to its
- * registered Profile SPI provider. Never falls back silently to Local.
+ * Profiles control-plane registry: provider registration, readiness checks,
+ * conformance gates, and default placement selection.
  */
-export class ProfileRouter {
+export class ProfileRegistry {
   private readonly providers = new Map<string, ProfileProvider>();
-  private defaultProfileId = "local-vault";
+
+  constructor(private readonly repository = new ProfileRepository()) {}
 
   register(provider: ProfileProvider): void {
     this.providers.set(provider.manifest.profileId, provider);
+    this.repository.upsertDescriptor(provider.manifest);
+  }
+
+  get(profileId: string): ProfileProvider | undefined {
+    return this.providers.get(profileId);
   }
 
   getDefaultProfileId(): string {
-    return this.defaultProfileId;
+    return this.repository.getDefaultProfileId();
   }
 
   setDefaultProfileId(profileId: string): void {
@@ -38,10 +42,10 @@ export class ProfileRouter {
         `Cannot set default profile to unregistered profile "${profileId}"`
       );
     }
-    this.defaultProfileId = profileId;
+    this.repository.setDefaultProfileId(profileId);
   }
 
-  listProfiles(): ProfileProvider[] {
+  listProviders(): ProfileProvider[] {
     return Array.from(this.providers.values());
   }
 
@@ -49,10 +53,11 @@ export class ProfileRouter {
     const out: ProfileStateSnapshot[] = [];
     for (const provider of this.providers.values()) {
       const health = await provider.healthCheck();
+      this.repository.updateHealth(provider.manifest.profileId, health);
       out.push({
         manifest: provider.manifest,
         health,
-        isDefault: provider.manifest.profileId === this.defaultProfileId,
+        isDefault: provider.manifest.profileId === this.repository.getDefaultProfileId(),
       });
     }
     return out;
@@ -68,6 +73,7 @@ export class ProfileRouter {
       );
     }
     const health = await provider.healthCheck();
+    this.repository.updateHealth(profileId, health);
     if (!health.ready) {
       throw new ProfileSpiError(
         provider.manifest.requiresAttestation && !health.attested
@@ -78,33 +84,5 @@ export class ProfileRouter {
       );
     }
     return health;
-  }
-
-  resolveForCredential(record: Pick<SealedSecretRecord, "id" | "credentialBinding">): ProfileProvider {
-    const profileId = record.credentialBinding?.profileId || "local-vault";
-    const provider = this.providers.get(profileId);
-    if (!provider) {
-      throw new ProfileSpiError(
-        "PROFILE_UNAVAILABLE",
-        profileId,
-        `Bound profile "${profileId}" for credential "${record.id}" is not registered; refusing fallback`
-      );
-    }
-    return provider;
-  }
-
-  async executeForCredential(
-    record: Pick<SealedSecretRecord, "id" | "credentialBinding">,
-    req: ProfileExecutionRequest
-  ): Promise<ProfileExecutionResult> {
-    const provider = this.resolveForCredential(record);
-    if (req.delegation && req.delegation.hopCount > req.delegation.maxHops) {
-      throw new ProfileSpiError(
-        "DELEGATION_HOP_LIMIT",
-        provider.manifest.profileId,
-        `Delegation hop limit exceeded (${req.delegation.hopCount} > ${req.delegation.maxHops})`
-      );
-    }
-    return provider.execute(req);
   }
 }

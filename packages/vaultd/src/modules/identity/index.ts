@@ -1,12 +1,13 @@
-import type { ActorContext } from "../../domain/types";
+import type { ActorContext } from "../../infrastructure/vaultTypes";
+import { SessionRepository, type TokenSessionRecord } from "./sessionRepository";
 import {
   TokenSessionManager,
   type IssuedTokenSession,
   type RedactedTokenSession,
-} from "../../domain/tokenSessions";
+} from "./tokenSessionService";
 
-export type { ActorContext, IssuedTokenSession, RedactedTokenSession };
-export { TokenSessionManager };
+export type { ActorContext, IssuedTokenSession, RedactedTokenSession, TokenSessionRecord };
+export { SessionRepository, TokenSessionManager };
 
 export interface BuildActorContextInput {
   session: RedactedTokenSession;
@@ -21,8 +22,20 @@ export interface BuildActorContextInput {
 export class IdentityModule {
   constructor(private readonly sessions = new TokenSessionManager()) {}
 
+  static createPersistent(store: ConstructorParameters<typeof SessionRepository>[0]): IdentityModule {
+    return new IdentityModule(new TokenSessionManager(new SessionRepository(store)));
+  }
+
   get tokenManager(): TokenSessionManager {
     return this.sessions;
+  }
+
+  load(): Promise<void> {
+    return this.sessions.loadPersistedSessions();
+  }
+
+  flush(): Promise<void> {
+    return this.sessions.flushPersistence();
   }
 
   authenticateBearer(headerValue?: string): RedactedTokenSession | null {

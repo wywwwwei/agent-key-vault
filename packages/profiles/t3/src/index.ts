@@ -10,6 +10,8 @@ import {
   type RetryDisposition,
 } from "@agent-key-vault/profile-spi";
 
+export * from "./t3nAdapter";
+
 export interface T3ProfileBridge {
   isConnected: () => boolean;
   isAttested: () => boolean;

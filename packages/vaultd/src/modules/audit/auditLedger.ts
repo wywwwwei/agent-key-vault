@@ -1,26 +1,25 @@
-import {
-  canonicalStringify,
-  EnclaveSigningIdentity,
-  generateEnclaveSigningIdentity,
-  importSigningIdentity,
-  sha256Hex,
-  signHexDigest,
-  verifyHexDigestSignature,
-} from "./crypto";
-import { KeyValueStore, unifiedStorage } from "../infrastructure/storage";
-import type { ExecutionOutcome } from "@agent-key-vault/profile-spi";
-import {
+import type {
   AuditEntry,
   AuditPhase,
   AuditVerdict,
   ExecutionMode,
   LedgerVerificationResult,
-  VaultVersionConflictError,
-} from "./types";
+} from "@agent-key-vault/client-vaultd-api";
+import type { ExecutionOutcome } from "@agent-key-vault/profile-spi";
+import {
+  canonicalStringify,
+  type EnclaveSigningIdentity,
+  generateEnclaveSigningIdentity,
+  importSigningIdentity,
+  sha256Hex,
+  signHexDigest,
+  verifyHexDigestSignature,
+} from "../../infrastructure/cryptoPrimitives";
+import { VaultVersionConflictError } from "../../infrastructure/errors";
+import type { KeyValueStore } from "../../infrastructure/storage";
+import { AuditRepository } from "./auditRepository";
 
 export const GENESIS_HASH = "0".repeat(64);
-const LEDGER_STORAGE_KEY = "t3_vaultguard_audit_ledger_v1";
-const SIGNER_STORAGE_KEY = "t3_vaultguard_enclave_signer_v1";
 
 export interface AppendAuditParams {
   executionMode: ExecutionMode;
@@ -57,26 +56,22 @@ export interface AuditLedgerAdapter {
   clearEntries(): Promise<void>;
 }
 
-interface PersistedSigner {
-  publicKeyJwk: JsonWebKey;
-  privateKeyJwk: JsonWebKey;
-}
-
 /**
- * Append-only SHA-256 hash-chained & ECDSA P-256 signed audit log.
- * Detects accidental corruption, truncation, and naive post-hoc edits.
- * To detect full-chain re-signing by a local attacker with write access to
- * the local store, verify against an externally saved proof / head hash
- * or use an attested remote TEE signer.
+ * Append-only SHA-256 hash-chained & ECDSA P-256 signed audit journal.
+ * Separates audit persistence from main vault envelope writes via `AuditRepository`.
  */
 export class AuditLedger {
-  private readonly store: KeyValueStore;
+  private readonly repository: AuditRepository;
   private readonly adapter?: AuditLedgerAdapter;
   private signerPromise: Promise<EnclaveSigningIdentity> | null = null;
   private appendQueue: Promise<void> = Promise.resolve();
 
-  constructor(store: KeyValueStore = unifiedStorage, adapter?: AuditLedgerAdapter) {
-    this.store = store;
+  constructor(storeOrRepo?: KeyValueStore | AuditRepository, adapter?: AuditLedgerAdapter) {
+    if (storeOrRepo instanceof AuditRepository) {
+      this.repository = storeOrRepo;
+    } else {
+      this.repository = new AuditRepository(storeOrRepo);
+    }
     this.adapter = adapter;
   }
 
@@ -86,28 +81,19 @@ export class AuditLedger {
     }
     if (!this.signerPromise) {
       this.signerPromise = (async () => {
-        const raw = await this.store.getItem(SIGNER_STORAGE_KEY);
-        if (raw) {
+        const stored = await this.repository.readRawSigner();
+        if (stored) {
           try {
-            const parsed = JSON.parse(raw) as PersistedSigner;
-            if (parsed.privateKeyJwk && parsed.publicKeyJwk) {
-              return await importSigningIdentity(
-                parsed.privateKeyJwk,
-                parsed.publicKeyJwk
-              );
-            }
+            return await importSigningIdentity(stored.privateKeyJwk, stored.publicKeyJwk);
           } catch {
             // Re-generate fresh signing identity if stored key is unreadable
           }
         }
         const generated = await generateEnclaveSigningIdentity();
-        await this.store.setItem(
-          SIGNER_STORAGE_KEY,
-          JSON.stringify({
-            publicKeyJwk: generated.publicKeyJwk,
-            privateKeyJwk: generated.privateKeyJwk,
-          })
-        );
+        await this.repository.writeRawSigner({
+          publicKeyJwk: generated.publicKeyJwk,
+          privateKeyJwk: generated.privateKeyJwk,
+        });
         return generated;
       })();
     }
@@ -118,14 +104,7 @@ export class AuditLedger {
     if (this.adapter) {
       return this.adapter.getEntries();
     }
-    const raw = await this.store.getItem(LEDGER_STORAGE_KEY);
-    if (!raw) return [];
-    try {
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? (parsed as AuditEntry[]) : [];
-    } catch {
-      return [];
-    }
+    return this.repository.getEntries();
   }
 
   async append(params: AppendAuditParams): Promise<AuditEntry> {
@@ -133,7 +112,6 @@ export class AuditLedger {
     const run = this.appendQueue.then(async () => {
       result = await this.appendSerialized(params);
     });
-    // Keep queue alive even if one append fails
     this.appendQueue = run.catch(() => {});
     await run;
     return result;
@@ -196,8 +174,7 @@ export class AuditLedger {
         if (this.adapter) {
           await this.adapter.appendEntry(entry);
         } else {
-          const nextEntries = [...entries, entry];
-          await this.store.setItem(LEDGER_STORAGE_KEY, JSON.stringify(nextEntries));
+          await this.repository.appendEntry(entry);
         }
         return entry;
       } catch (err) {
@@ -303,10 +280,6 @@ export class AuditLedger {
     return { valid: true, checkedCount: entries.length };
   }
 
-  /**
-   * Non-destructive integrity test: clones the ledger, edits one entry without
-   * re-signing the chain, and demonstrates detection of unsigned post-hoc edits.
-   */
   async simulateTamperDetection(targetSeq?: number): Promise<{
     tamperedSeq: number;
     verification: LedgerVerificationResult;
@@ -347,14 +320,9 @@ export class AuditLedger {
       await this.adapter.clearEntries();
       return;
     }
-    await this.store.removeItem(LEDGER_STORAGE_KEY);
+    await this.repository.clearEntries();
   }
 
-  /**
-   * Scans the journal for dangling REQUEST_INTENT / REQUEST_STARTED entries
-   * that have no terminal outcome (COMPLETED / DENIED / FAILED / UNKNOWN)
-   * and appends an UNKNOWN recovery record for each.
-   */
   async recoverDanglingIntents(actor = "vaultd:startup-recovery"): Promise<AuditEntry[]> {
     const entries = await this.getEntries();
     const terminalIntentSeqs = new Set<number>();

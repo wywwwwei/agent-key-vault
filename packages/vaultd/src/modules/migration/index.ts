@@ -1,68 +1,56 @@
 import type { VaultStorePort } from "@agent-key-vault/profile-spi";
-import type { EnclaveVault } from "../../application/enclaveVault";
+import type { KeyValueStore } from "../../infrastructure/storage";
 import type { AuthorityKernel } from "../../kernel/authorityKernel";
+import {
+  MigrationCoordinator,
+  type MigrateCredentialParams,
+  type MigrateCredentialResult,
+  type MigrationAuditPort,
+} from "./migrationCoordinator";
+import {
+  MIGRATIONS_STORAGE_KEY,
+  MigrationRepository,
+  type MigrationPlanRecord,
+  type MigrationStage,
+} from "./migrationRepository";
+
+export type {
+  MigrateCredentialParams,
+  MigrateCredentialResult,
+  MigrationAuditPort,
+  MigrationPlanRecord,
+  MigrationStage,
+};
+export { MigrationCoordinator, MigrationRepository, MIGRATIONS_STORAGE_KEY };
 
 /**
  * Migration capability owner: Coordinated ciphertext material preparation/verification,
  * fenced binding transition, and deterministic rollback on failure.
  */
 export class MigrationModule {
-  constructor(
-    private readonly vault: EnclaveVault,
-    private readonly kernel?: AuthorityKernel,
-    private readonly remoteStores: Map<string, VaultStorePort> = new Map()
-  ) {}
+  readonly coordinator: MigrationCoordinator;
 
-  registerRemoteStore(profileId: string, storePort: VaultStorePort): void {
-    this.remoteStores.set(profileId, storePort);
+  constructor(
+    storeOrRepo?: KeyValueStore | MigrationRepository,
+    kernel?: AuthorityKernel,
+    remoteStores: Map<string, VaultStorePort> = new Map()
+  ) {
+    const repo =
+      storeOrRepo instanceof MigrationRepository
+        ? storeOrRepo
+        : new MigrationRepository(storeOrRepo);
+    this.coordinator = new MigrationCoordinator(repo, kernel, remoteStores);
   }
 
-  async migrateCredential(params: {
-    credentialId: string;
-    targetProfileId: string;
-    verifyTargetReady: (profileId: string) => Promise<void>;
-    actor?: string;
-  }) {
-    const desc = await this.vault.getCredentialExecutionDescriptor(params.credentialId);
-    const previousProfileId = desc.credentialBinding?.profileId || "local-vault";
-    const expectedBindingRevision = desc.credentialBinding?.bindingRevision ?? 1;
-    const lease = this.kernel?.permits.issueMigrationLease({
-      credentialId: params.credentialId,
-      fromProfileId: previousProfileId,
-      toProfileId: params.targetProfileId,
-      expectedBindingRevision,
-    });
+  registerRemoteStore(profileId: string, storePort: VaultStorePort): void {
+    this.coordinator.registerRemoteStore(profileId, storePort);
+  }
 
-    try {
-      return await this.vault.migrateCredentialProfile({
-        ...params,
-        prepareMaterial: async ({ credentialId, toProfileId, sealedMaterial }) => {
-          const targetStore = this.remoteStores.get(toProfileId);
-          if (!targetStore) return;
-          const saved = await targetStore.putEnvelope({
-            credentialId,
-            ciphertextB64: sealedMaterial.ciphertextB64,
-            nonceB64: sealedMaterial.nonceB64,
-            version: sealedMaterial.version,
-            etag: `v${sealedMaterial.version}_${sealedMaterial.updatedAtMs}`,
-            updatedAtMs: sealedMaterial.updatedAtMs,
-          });
-          const verified = await targetStore.getEnvelope(credentialId);
-          if (!verified || verified.etag !== saved.etag) {
-            throw new Error(`Remote ciphertext verification failed on ${toProfileId}`);
-          }
-        },
-        rollbackMaterial: async ({ credentialId, toProfileId }) => {
-          const targetStore = this.remoteStores.get(toProfileId);
-          if (targetStore) {
-            await targetStore.deleteEnvelope(credentialId);
-          }
-        },
-      });
-    } finally {
-      if (lease && this.kernel) {
-        this.kernel.permits.releaseMigrationLease(lease.leaseId);
-      }
-    }
+  listPlans(): Promise<MigrationPlanRecord[]> {
+    return this.coordinator.listPlans();
+  }
+
+  migrateCredential(params: MigrateCredentialParams): Promise<MigrateCredentialResult> {
+    return this.coordinator.migrateCredential(params);
   }
 }

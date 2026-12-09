@@ -47,10 +47,6 @@ export function bytesToHex(bytes: Uint8Array): string {
     .join("");
 }
 
-/**
- * Deterministic JSON canonicalization so SHA-256 hashes over audit entries
- * remain identical regardless of property insertion order.
- */
 export function canonicalStringify(value: unknown): string {
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value);
@@ -249,10 +245,7 @@ export async function importSigningIdentity(
   return { privateKey, publicKey, publicKeyJwk, privateKeyJwk };
 }
 
-export async function signHexDigest(
-  privateKey: CryptoKey,
-  digestHex: string
-): Promise<string> {
+export async function signHexDigest(privateKey: CryptoKey, digestHex: string): Promise<string> {
   const bytes = new TextEncoder().encode(digestHex);
   const sig = await getSubtle().sign(
     { name: "ECDSA", hash: "SHA-256" },

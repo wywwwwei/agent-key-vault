@@ -1,4 +1,4 @@
-import { bytesToBase64 } from "./crypto";
+import { bytesToBase64 } from "../../infrastructure/cryptoPrimitives";
 
 function maskKeyMaterialLocal(secret: string): string {
   if (secret.length <= 8) return "****";
@@ -27,7 +27,9 @@ function redactJsonValue(val: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
       if (SENSITIVE_JSON_KEYS.has(k.toLowerCase()) && typeof v === "string") {
-        out[k] = v.includes("REDACTED_BY_VAULT") ? v : `[REDACTED_BY_VAULT:${maskKeyMaterialLocal(v)}]`;
+        out[k] = v.includes("REDACTED_BY_VAULT")
+          ? v
+          : `[REDACTED_BY_VAULT:${maskKeyMaterialLocal(v)}]`;
       } else {
         out[k] = redactJsonValue(v);
       }
@@ -41,11 +43,6 @@ function redactJsonValue(val: unknown): unknown {
  * Defense-in-depth response scrubber: strips accidentally echoed secrets (raw,
  * JSON-escaped, URL-encoded, Base64/Base64url) before returning upstream HTTP
  * responses to the AI Planner.
- *
- * NOTE: Response scrubbing is strictly a defense-in-depth layer, NOT the core
- * security boundary (an adversarial upstream could encode or split a secret in
- * arbitrary ways). Core security relies on never exposing raw credentials to the
- * Agent and enforcing pre-unseal policy, Egress Allowlist, and SSRF guards.
  */
 export function scrubResponseForAgent(
   rawText: string,

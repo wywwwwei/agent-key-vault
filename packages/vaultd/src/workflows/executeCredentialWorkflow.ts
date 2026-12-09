@@ -1,5 +1,5 @@
 import type { ProfileExecutionRequest, ProfileExecutionResult } from "@agent-key-vault/profile-spi";
-import { VaultLockedError } from "../domain/types";
+import { VaultLockedError } from "../infrastructure/errors";
 import type { AuthorityKernel } from "../kernel/authorityKernel";
 import type { CredentialsModule } from "../modules/credentials";
 import type { ExecutionModule } from "../modules/execution";

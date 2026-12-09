@@ -456,14 +456,14 @@ export class VaultdClientTransport implements VaultdClientPort {
     status: AuthorityStatusView;
     lastT3nProbeState: T3nConnectionState | null;
   }> {
-    return this.requestJson("/v1/backend/status", { signal });
+    return this.requestJson("/v1/profiles/t3/status", { signal });
   }
 
   probeDaemonT3n(
     env: T3nEnvironment,
     customUrl?: string
   ): Promise<{ t3nState: T3nConnectionState; status: AuthorityStatusView }> {
-    return this.requestJson("/v1/backend/t3/probe", {
+    return this.requestJson("/v1/profiles/t3/probe", {
       method: "POST",
       body: JSON.stringify({ env, customUrl }),
     });
@@ -475,7 +475,7 @@ export class VaultdClientTransport implements VaultdClientPort {
     customUrl?: string;
     orgDid?: string;
   }): Promise<{ t3nState: T3nConnectionState; status: AuthorityStatusView }> {
-    return this.requestJson("/v1/backend/t3/connect-eth", {
+    return this.requestJson("/v1/profiles/t3/connect-eth", {
       method: "POST",
       body: JSON.stringify(params),
     });
@@ -486,7 +486,7 @@ export class VaultdClientTransport implements VaultdClientPort {
     apiKey: string;
     customUrl?: string;
   }): Promise<{ t3nState: T3nConnectionState; status: AuthorityStatusView }> {
-    return this.requestJson("/v1/backend/t3/connect-apikey", {
+    return this.requestJson("/v1/profiles/t3/connect-apikey", {
       method: "POST",
       body: JSON.stringify(params),
     });

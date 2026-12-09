@@ -1,26 +1,3 @@
-export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
-export const DEFAULT_MAX_REQUEST_BODY_BYTES = 1_048_576; // 1 MiB
-export const DEFAULT_MAX_RESPONSE_BODY_BYTES = 2_097_152; // 2 MiB
-export const DEFAULT_MAX_REDIRECTS = 5;
-
-export interface DnsLookupResult {
-  address: string;
-  family: 4 | 6;
-}
-
-export type DnsResolver = (hostname: string) => Promise<DnsLookupResult[]>;
-
-export interface PinnedFetchRequestInit extends RequestInit {
-  pinnedAddress?: DnsLookupResult;
-  timeoutMs?: number;
-  maxResponseBodyBytes?: number;
-}
-
-export type PinnedFetch = (
-  url: string,
-  init?: PinnedFetchRequestInit
-) => Promise<Response>;
-
 export interface SsrfCheckResult {
   allowed: boolean;
   ruleMatched?: string;
@@ -37,14 +14,6 @@ const CLOUD_METADATA_HOSTNAMES = new Set([
   "169.254.170.2",
   "100.100.100.200",
   "fd00:ec2::254",
-]);
-
-const SENSITIVE_AUTH_HEADERS = new Set([
-  "authorization",
-  "proxy-authorization",
-  "cookie",
-  "set-cookie",
-  "x-api-key",
 ]);
 
 export function parseIpv4ToInt(ip: string): number | null {
@@ -69,7 +38,6 @@ function ipv4InCidr(ipInt: number, baseStr: string, prefixLen: number): boolean 
 }
 
 export function checkIpv4IntSsrf(ipInt: number, rawIp: string): SsrfCheckResult {
-  // Unconditional cloud metadata IPs (cannot be overridden)
   if (
     ipv4InCidr(ipInt, "169.254.169.254", 32) ||
     ipv4InCidr(ipInt, "169.254.170.2", 32) ||
@@ -167,7 +135,6 @@ export function parseIpv6ToHextets(raw: string): number[] | null {
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
       if (tok.includes(".")) {
-        // Embedded IPv4 must be the last token
         if (i !== tokens.length - 1) return null;
         const v4 = parseIpv4ToInt(tok);
         if (v4 === null) return null;
@@ -207,7 +174,6 @@ export function checkIpAddressSsrf(rawIp: string): SsrfCheckResult {
     return { allowed: true };
   }
 
-  // AWS IPv6 IMDS: fd00:ec2::254
   if (
     h[0] === 0xfd00 &&
     h[1] === 0x0ec2 &&
@@ -226,7 +192,6 @@ export function checkIpAddressSsrf(rawIp: string): SsrfCheckResult {
     };
   }
 
-  // Unspecified ::
   if (h.every((g) => g === 0)) {
     return {
       allowed: false,
@@ -235,7 +200,6 @@ export function checkIpAddressSsrf(rawIp: string): SsrfCheckResult {
     };
   }
 
-  // Loopback ::1
   if (
     h[0] === 0 &&
     h[1] === 0 &&
@@ -253,7 +217,6 @@ export function checkIpAddressSsrf(rawIp: string): SsrfCheckResult {
     };
   }
 
-  // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::/96 or NAT64 64:ff9b::/96
   const isIpv4Mapped =
     h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff;
   const isIpv4Compat =
@@ -269,7 +232,6 @@ export function checkIpAddressSsrf(rawIp: string): SsrfCheckResult {
     }
   }
 
-  // 6to4 2002::/16 (embedded IPv4 in h[1], h[2])
   if (h[0] === 0x2002) {
     const embeddedV4 = ((h[1] << 16) | h[2]) >>> 0;
     const v4Check = checkIpv4IntSsrf(embeddedV4, cleaned);
@@ -278,7 +240,6 @@ export function checkIpAddressSsrf(rawIp: string): SsrfCheckResult {
     }
   }
 
-  // IPv6 Link-Local fe80::/10 (0xfe80..0xfebf)
   if ((h[0] & 0xffc0) === 0xfe80) {
     return {
       allowed: false,
@@ -287,7 +248,6 @@ export function checkIpAddressSsrf(rawIp: string): SsrfCheckResult {
     };
   }
 
-  // IPv6 Unique Local Address (ULA) fc00::/7 (0xfc00..0xfdff)
   if ((h[0] & 0xfe00) === 0xfc00) {
     return {
       allowed: false,
@@ -296,7 +256,6 @@ export function checkIpAddressSsrf(rawIp: string): SsrfCheckResult {
     };
   }
 
-  // IPv6 Multicast ff00::/8
   if ((h[0] & 0xff00) === 0xff00) {
     return {
       allowed: false,
@@ -350,160 +309,4 @@ export function checkHostnameSsrf(rawHostname: string): SsrfCheckResult {
   }
 
   return checkIpAddressSsrf(host);
-}
-
-export async function resolveAndValidateDns(
-  hostname: string,
-  dnsResolver: DnsResolver
-): Promise<{ ok: true; pinnedAddress?: DnsLookupResult; allAddresses: DnsLookupResult[] } | { ok: false; ruleMatched: string; reason: string }> {
-  const hostCheck = checkHostnameSsrf(hostname);
-  if (!hostCheck.allowed) {
-    return {
-      ok: false,
-      ruleMatched: hostCheck.ruleMatched ?? "SSRF_BLOCKED_HOST",
-      reason: hostCheck.reason ?? `SSRF Blocked: Host "${hostname}" is denied`,
-    };
-  }
-
-  const cleaned = hostname.trim().replace(/^\[|\]$/g, "");
-  const v4 = parseIpv4ToInt(cleaned);
-  if (v4 !== null) {
-    return {
-      ok: true,
-      pinnedAddress: { address: cleaned, family: 4 },
-      allAddresses: [{ address: cleaned, family: 4 }],
-    };
-  }
-  if (parseIpv6ToHextets(cleaned) !== null) {
-    return {
-      ok: true,
-      pinnedAddress: { address: cleaned, family: 6 },
-      allAddresses: [{ address: cleaned, family: 6 }],
-    };
-  }
-
-  let resolved: DnsLookupResult[];
-  try {
-    resolved = await dnsResolver(hostname);
-  } catch (err) {
-    return {
-      ok: false,
-      ruleMatched: "DNS_RESOLUTION_FAILED",
-      reason: `DNS Fail-Closed: Failed to resolve "${hostname}": ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
-  if (!Array.isArray(resolved) || resolved.length === 0) {
-    return {
-      ok: false,
-      ruleMatched: "DNS_RESOLUTION_FAILED",
-      reason: `DNS Fail-Closed: No IP addresses returned for "${hostname}"`,
-    };
-  }
-
-  for (const entry of resolved) {
-    const ipCheck = checkIpAddressSsrf(entry.address);
-    if (!ipCheck.allowed) {
-      return {
-        ok: false,
-        ruleMatched: ipCheck.ruleMatched ?? "SSRF_DNS_RESOLVED_PRIVATE_IP",
-        reason: `DNS SSRF Blocked: "${hostname}" resolved to blocked IP ${entry.address} (${ipCheck.reason})`,
-      };
-    }
-  }
-
-  return {
-    ok: true,
-    pinnedAddress: resolved[0],
-    allAddresses: resolved,
-  };
-}
-
-export function stripCrossOriginAuthHeaders(
-  headers: Record<string, string>,
-  credentialHeaderName?: string
-): Record<string, string> {
-  const credLower = credentialHeaderName?.toLowerCase();
-  const next: Record<string, string> = {};
-  for (const [k, v] of Object.entries(headers)) {
-    const lower = k.toLowerCase();
-    if (SENSITIVE_AUTH_HEADERS.has(lower) || (credLower && lower === credLower)) {
-      continue;
-    }
-    next[k] = v;
-  }
-  return next;
-}
-
-export function getUtf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
-}
-
-export async function readResponseTextWithLimit(
-  resp: Response,
-  maxBytes: number
-): Promise<string> {
-  const contentLengthHeader = resp.headers.get("content-length");
-  if (contentLengthHeader !== null) {
-    const declared = Number(contentLengthHeader);
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      try {
-        await resp.body?.cancel();
-      } catch {
-        // ignore cancel error
-      }
-      throw new ResponseTooLargeError(
-        `Response Content-Length (${declared} bytes) exceeds maximum allowed ${maxBytes} bytes`
-      );
-    }
-  }
-
-  if (!resp.body) {
-    const text = await resp.text();
-    const bytes = getUtf8ByteLength(text);
-    if (bytes > maxBytes) {
-      throw new ResponseTooLargeError(
-        `Response body (${bytes} bytes) exceeds maximum allowed ${maxBytes} bytes`
-      );
-    }
-    return text;
-  }
-
-  const reader = resp.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > maxBytes) {
-        try {
-          await reader.cancel();
-        } catch {
-          // ignore cancel error
-        }
-        throw new ResponseTooLargeError(
-          `Response body exceeded maximum allowed ${maxBytes} bytes`
-        );
-      }
-      chunks.push(value);
-    }
-  }
-
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(combined);
-}
-
-export class ResponseTooLargeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ResponseTooLargeError";
-  }
 }

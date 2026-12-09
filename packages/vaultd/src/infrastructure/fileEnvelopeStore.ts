@@ -1,7 +1,6 @@
 import {
   chmodSync,
   closeSync,
-  constants,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -11,23 +10,22 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import {
-  VAULT_AUDIT_JOURNAL_STORAGE_KEY,
-  VAULT_ENVELOPE_STORAGE_KEY,
-  type KeyValueStore,
-} from "./storage";
 import {
   VaultCorruptedError,
   VaultFilePermissionError,
   VaultFileReadError,
   VaultVersionConflictError,
-} from "../domain/types";
+} from "./errors";
+import {
+  VAULT_AUDIT_JOURNAL_STORAGE_KEY,
+  VAULT_ENVELOPE_STORAGE_KEY,
+  type KeyValueStore,
+} from "./storage";
 
-export { VAULT_ENVELOPE_STORAGE_KEY };
+export { VAULT_AUDIT_JOURNAL_STORAGE_KEY, VAULT_ENVELOPE_STORAGE_KEY };
 
 export function expandTildePath(rawPath: string): string {
   const trimmed = rawPath.trim();
@@ -76,9 +74,7 @@ function isProcessAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    const code = getErrnoCode(err);
-    // EPERM means process exists under another user
-    return code === "EPERM";
+    return getErrnoCode(err) === "EPERM";
   }
 }
 
@@ -90,10 +86,8 @@ function sleepMs(ms: number): Promise<void> {
  * Hardened atomic file-backed KeyValueStore:
  * - Enforces `0o700` directory and `0o600` file permissions.
  * - Uses temp-file write + `fsyncSync` + atomic `renameSync` (+ best-effort dir `fsyncSync`).
- * - Coordinates concurrent writers (Web UI bridge, MCP server, CLI) via exclusive `.lock` file + in-process mutex.
- * - Enforces optimistic concurrency (`revision`) on `VaultEnvelopeV2` writes to prevent silent lost updates.
- * - Distinguishes `ENOENT`, `EACCES`/`EPERM`, general I/O errors, and malformed JSON (`VaultCorruptedError`);
- *   never silently converts read/corruption errors into an empty vault.
+ * - Coordinates concurrent writes via exclusive `.lock` file + in-process mutex.
+ * - Enforces optimistic concurrency (`revision`) on `VaultEnvelopeV2` writes.
  */
 export class FileKeyValueStore implements KeyValueStore {
   readonly filePath: string;
@@ -137,7 +131,7 @@ export class FileKeyValueStore implements KeyValueStore {
     try {
       this.ensureDirSecure();
       const deadline = Date.now() + this.lockTimeoutMs;
-      let lockToken = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const lockToken = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
       while (true) {
         try {
@@ -162,11 +156,12 @@ export class FileKeyValueStore implements KeyValueStore {
           }
           if (code !== "EEXIST") {
             throw new VaultFileReadError(
-              `Failed to acquire lock for vault (${code ?? "UNKNOWN"}): ${err instanceof Error ? err.message : String(err)}`
+              `Failed to acquire lock for vault (${code ?? "UNKNOWN"}): ${
+                err instanceof Error ? err.message : String(err)
+              }`
             );
           }
 
-          // Check for stale lock
           try {
             const rawLock = readFileSync(this.lockPath, "utf8");
             const lockMeta = JSON.parse(rawLock) as { pid?: number; acquiredAtMs?: number };
@@ -179,7 +174,7 @@ export class FileKeyValueStore implements KeyValueStore {
               try {
                 unlinkSync(this.lockPath);
               } catch {
-                // Another contender may have unlinked it
+                // Another contender removed it
               }
               continue;
             }
@@ -191,7 +186,6 @@ export class FileKeyValueStore implements KeyValueStore {
                 continue;
               }
             } catch {
-              // Lock disappeared between EEXIST and stat; retry immediately
               continue;
             }
           }
@@ -237,7 +231,9 @@ export class FileKeyValueStore implements KeyValueStore {
         );
       }
       throw new VaultFileReadError(
-        `Failed to read vault file (${code ?? "IO_ERROR"}): ${err instanceof Error ? err.message : String(err)}`
+        `Failed to read vault file (${code ?? "IO_ERROR"}): ${
+          err instanceof Error ? err.message : String(err)
+        }`
       );
     }
 
@@ -250,7 +246,9 @@ export class FileKeyValueStore implements KeyValueStore {
       parsed = JSON.parse(raw);
     } catch (err) {
       throw new VaultCorruptedError(
-        `Vault file contains invalid JSON (${targetPath}): ${err instanceof Error ? err.message : String(err)}`
+        `Vault file contains invalid JSON (${targetPath}): ${
+          err instanceof Error ? err.message : String(err)
+        }`
       );
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -278,7 +276,6 @@ export class FileKeyValueStore implements KeyValueStore {
       } catch {
         // Ignore on non-POSIX filesystems
       }
-      // Best-effort directory fsync to make rename durable across crashes
       try {
         const dirFd = openSync(dir, "r");
         try {
@@ -287,7 +284,7 @@ export class FileKeyValueStore implements KeyValueStore {
           closeSync(dirFd);
         }
       } catch {
-        // Directory fsync may not be supported on all platforms/filesystems
+        // Best-effort directory fsync
       }
     } catch (err) {
       try {
@@ -434,8 +431,7 @@ export class FileKeyValueStore implements KeyValueStore {
         try {
           unlinkSync(this.auditFilePath);
         } catch (err) {
-          const code = getErrnoCode(err);
-          if (code === "ENOENT") return;
+          if (getErrnoCode(err) === "ENOENT") return;
           throw err;
         }
         return;
@@ -462,76 +458,5 @@ export class FileKeyValueStore implements KeyValueStore {
       delete root[key];
       this.writeAtomic(root);
     });
-  }
-}
-
-/**
- * Acquires a persistent process-level exclusive lock for explicit offline mode
- * (`--offline` / `AGENT_VAULT_OFFLINE=1`), preventing concurrent offline writers
- * or coexisting with an active vaultd instance.
- */
-export function acquireExclusiveOfflineLock(vaultPath: string): () => void {
-  const lockFile = `${vaultPath}.offline.lock`;
-  mkdirSync(dirname(lockFile), { recursive: true, mode: 0o700 });
-
-  const tryCreate = () => {
-    const fd = openSync(lockFile, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-    try {
-      writeSync(fd, JSON.stringify({ pid: process.pid, startedAtMs: Date.now() }));
-    } finally {
-      closeSync(fd);
-    }
-  };
-
-  try {
-    tryCreate();
-  } catch (err) {
-    if (getErrnoCode(err) !== "EEXIST") throw err;
-    let alive = false;
-    try {
-      const existing = JSON.parse(readFileSync(lockFile, "utf8")) as { pid?: number };
-      if (existing.pid) {
-        process.kill(existing.pid, 0);
-        alive = true;
-      }
-    } catch {
-      alive = false;
-    }
-    if (alive) {
-      throw new Error(
-        `Refusing offline mode: another offline process already holds exclusive lock (${lockFile}).`
-      );
-    }
-    try {
-      unlinkSync(lockFile);
-    } catch {
-      // ignore
-    }
-    tryCreate();
-  }
-
-  const release = () => {
-    try {
-      const current = JSON.parse(readFileSync(lockFile, "utf8")) as { pid?: number };
-      if (current.pid === process.pid) {
-        unlinkSync(lockFile);
-      }
-    } catch {
-      // ignore
-    }
-  };
-  process.once("exit", release);
-  return release;
-}
-
-export function isOfflineLockActive(vaultPath: string): boolean {
-  const lockFile = `${vaultPath}.offline.lock`;
-  try {
-    const existing = JSON.parse(readFileSync(lockFile, "utf8")) as { pid?: number };
-    if (!existing.pid) return false;
-    process.kill(existing.pid, 0);
-    return true;
-  } catch {
-    return false;
   }
 }

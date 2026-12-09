@@ -3,10 +3,48 @@ import type {
   SessionOrgDataClient,
   T3nClient,
 } from "@terminal3/t3n-sdk";
-import { scrubResponseForAgent } from "../domain/responseScrubber";
-import { CredentialPolicy, HttpMethod, T3nConnectionState, T3nEnvironment } from "../domain/types";
+import { ProfileSpiError } from "@agent-key-vault/profile-spi";
 
-export { scrubResponseForAgent };
+export type T3nEnvironment = "sandbox" | "testnet" | "production";
+
+export interface T3nConnectionState {
+  connected: boolean;
+  environment: T3nEnvironment;
+  nodeUrl: string;
+  did?: string;
+  attestationVerified: boolean;
+  attestationSummary?: string;
+  peerCount?: number;
+  lastCheckedMs?: number;
+  error?: string;
+}
+
+export interface RemoteTeeProxyInput {
+  credentialId: string;
+  credentialName: string;
+  placeholder: string;
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  policy: {
+    allowedHosts: string[];
+    flags: {
+      readOnly: boolean;
+      blockDelete: boolean;
+    };
+  };
+}
+
+export interface RemoteTeeProxyResult {
+  status: number;
+  body: string;
+  remoteAttested?: boolean;
+}
+
+export type RemoteProxyExecutor = (
+  input: RemoteTeeProxyInput
+) => Promise<RemoteTeeProxyResult>;
 
 const DEFAULT_T3N_NODE_URLS: Record<T3nEnvironment, string> = {
   sandbox: "https://sandbox.t3n.network",
@@ -29,27 +67,6 @@ export interface T3nSessionHandle {
   baseUrl: string;
   orgDid?: string;
 }
-
-export interface RemoteTeeProxyInput {
-  credentialId: string;
-  credentialName: string;
-  placeholder: string;
-  method: HttpMethod;
-  url: string;
-  headers: Record<string, string>;
-  body?: string;
-  policy: CredentialPolicy;
-}
-
-export interface RemoteTeeProxyResult {
-  status: number;
-  body: string;
-  remoteAttested?: boolean;
-}
-
-export type RemoteProxyExecutor = (
-  input: RemoteTeeProxyInput
-) => Promise<RemoteTeeProxyResult>;
 
 let activeT3nSession: T3nSessionHandle | null = null;
 
@@ -95,7 +112,7 @@ export async function probeT3nEnclave(
         nodeUrl: resolvedUrl,
         attestationVerified: false,
         peerCount: 0,
-        attestationSummary: "T3N node returned no DKG attestation; remaining on Local Vault.",
+        attestationSummary: "T3N node returned no DKG attestation; remaining fail closed.",
         lastCheckedMs: Date.now(),
       };
     }
@@ -277,15 +294,15 @@ export async function syncSecretToT3nOrgVault(params: {
   }
 }
 
-/**
- * Executes a placeholder HTTP request inside the active Terminal 3 TEE Enclave
- * session (`T3nClient.execute`), so the secret never needs to be unsealed locally.
- */
 export async function executeT3nRemoteProxy(
   input: RemoteTeeProxyInput
 ): Promise<RemoteTeeProxyResult> {
   if (!activeT3nSession) {
-    throw new Error("T3N session is not active; cannot execute inside remote TEE.");
+    throw new ProfileSpiError(
+      "PROFILE_NOT_ATTESTED",
+      "t3-cloud",
+      "T3N session is not active; cannot execute inside remote TEE."
+    );
   }
 
   const rawResult = await activeT3nSession.client.execute({
@@ -312,4 +329,62 @@ export async function executeT3nRemoteProxy(
     body: typeof parsed.body === "string" ? parsed.body : rawResult,
     remoteAttested: true,
   };
+}
+
+/** Coordinates T3 discovery, authentication, attestation readiness, and strict fail-closed status */
+export class T3ConnectionManager {
+  private state: T3nConnectionState = {
+    connected: false,
+    environment: "testnet",
+    nodeUrl: DEFAULT_T3N_NODE_URLS.testnet,
+    attestationVerified: false,
+  };
+  private lastProbeState: T3nConnectionState | null = null;
+
+  getState(): T3nConnectionState {
+    return { ...this.state };
+  }
+
+  getLastProbeState(): T3nConnectionState | null {
+    return this.lastProbeState ? { ...this.lastProbeState } : null;
+  }
+
+  async probe(env: T3nEnvironment, customUrl?: string): Promise<T3nConnectionState> {
+    const probed = await probeT3nEnclave(env, customUrl);
+    this.lastProbeState = probed;
+    return probed;
+  }
+
+  async connectWithPrivateKey(params: {
+    env: T3nEnvironment;
+    ethPrivateKey: string;
+    customUrl?: string;
+    orgDid?: string;
+  }): Promise<T3nConnectionState> {
+    const connected = await connectT3nWithPrivateKey(params);
+    this.state = connected;
+    this.lastProbeState = connected;
+    return connected;
+  }
+
+  async connectWithApiKey(params: {
+    env: T3nEnvironment;
+    apiKey: string;
+    customUrl?: string;
+  }): Promise<T3nConnectionState> {
+    const verified = await verifyT3nAgentApiKey(params);
+    this.state = verified;
+    this.lastProbeState = verified;
+    return verified;
+  }
+
+  disconnect(): void {
+    disconnectT3nSession();
+    this.state = {
+      connected: false,
+      environment: this.state.environment,
+      nodeUrl: this.state.nodeUrl,
+      attestationVerified: false,
+    };
+  }
 }

@@ -9,7 +9,7 @@ import {
   PinnedFetch,
   PinnedFetchRequestInit,
   ResponseTooLargeError,
-} from "../domain/ssrfGuard";
+} from "./networkTypes";
 
 /**
  * Node.js DNS resolver using OS resolver (`all: true`, `verbatim: true`).
