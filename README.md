@@ -68,8 +68,8 @@ flowchart LR
     A["External AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(holds {{vault.*}} placeholder only)"| MCP["Local MCP Server<br/>(dist/mcp/server.mjs)"]
     MCP -->|"Agent Bearer via .vaultd.json"| VD
 
-    VD -->|"EnclaveVault + Keychain/Argon2id"| FW{"Policy Firewall<br/>(Read-Only / No-Delete / Egress Allowlist)"}
-    VD -->|"Optional External TEE"| T3["Terminal 3 Backend<br/>(Fail-Closed ExecutionProvider)"]
+    VD -->|"Kernel + 8 Modules + Keychain/Argon2id"| FW{"Policy Firewall<br/>(Read-Only / No-Delete / Egress Allowlist)"}
+    VD -->|"Per-Credential Profile + Provider Host"| T3["Terminal 3 TEE Profile<br/>(Fail-Closed Attestation)"]
 
     FW -- "Denied" --> LOG["Separated AuditJournal<br/>(vault.json.audit.json)"]
     FW -- "Allowed (DNS Pinning)" --> API["Target HTTPS API"] -->|"Scrubbed Response"| A
@@ -180,38 +180,38 @@ npm run build:all
 
 ```text
 ├── architecture/
-│   └── capabilities.yaml               # Machine-checked capability matrix (owners, invariants, tests)
+│   ├── capabilities.yaml               # Machine-checked capability matrix (owners, invariants, tests)
+│   └── module-ownership.yaml           # Vertical module ownership & exclusive store ledger
 ├── Dockerfile                      # Container image for Self-Hosted Isolated Proxy Daemon
 ├── docs/
 │   ├── README.zh-CN.md                 # Chinese documentation
 │   ├── SECURITY_EXCEPTIONS.md          # Time-bound dependency vulnerability exceptions register
 │   └── SECURITY_MODEL.md               # Formal threat model, scope matrix, and cryptographic limits
 ├── scripts/
-│   ├── checkArchitectureBoundaries.mjs # 5-module & intra-vaultd module boundary check (check:arch)
+│   ├── checkArchitectureBoundaries.mjs # 5-module, gateway/kernel/runtime & intra-vaultd boundary gate
 │   ├── checkCapabilityCoverage.mjs     # Capability coverage verification for architecture/capabilities.yaml
+│   ├── checkStateOwnership.mjs         # Exclusive store & module ownership gate (check:arch)
 │   └── securityCheck.mjs               # Zero-dependency Secret Scan & SAST static checks
 ├── packages/
 │   ├── clients/                        # Runtime Module 1: Thin clients (strictly contract-only API imports)
-│   │   ├── shared/                     # remoteProxyBackend.ts & shared client API adapter
+│   │   ├── shared/                     # vaultdClientTransport.ts & shared client API adapter
 │   │   ├── web/                        # Thin Web Control Plane (App.tsx, hooks/, components/*, i18n/)
-│   │   ├── cli/                        # vaultCli.ts (status, init, lock, unlock, passwd, rotate-dek)
+│   │   ├── cli/                        # vaultCli.ts (status, init, lock, unlock, passwd, rotate-dek, profiles, migrate, doctor)
 │   │   └── mcp/                        # Stdio MCP Server (server.ts, handler.ts with /v1/audit/self)
 │   ├── client-vaultd-api/              # Contract Boundary 1: Client <-> vaultd (v1 DTO, errors, scopes, helpers)
 │   ├── vaultd/src/                     # Runtime Module 2: Single authoritative control daemon
-│   │   ├── bootstrap/                  # Profile registration & daemon startup wiring
+│   │   ├── bootstrap/                  # Composition Root (authorityRuntime.ts, daemonMain.ts)
 │   │   ├── kernel/                     # AuthorityKernel, UnitOfWork, CapabilityPermitIssuer, InvariantRegistry
 │   │   ├── workflows/                  # executeCredentialWorkflow, migrateCredentialWorkflow, lockAuthorityWorkflow
-│   │   ├── modules/                    # 8 isolated capability owners (identity/lifecycle/credentials/policy/execution/audit/profiles/migration)
-│   │   ├── api/                        # server.ts (HTTP/HTTPS API Gateway, Origin/Host guard, Bearer auth & UI)
-│   │   ├── application/                # enclaveVault.ts, vaultLifecycle.ts, httpProxyExecutor.ts, executionProvider.ts
-│   │   ├── domain/                     # types.ts, crypto.ts, policyEngine.ts, ssrfGuard.ts, auditLedger.ts, tokenSessions.ts, responseScrubber.ts
-│   │   ├── profiles/                   # profileRouter.ts (per-credential routing), vaultBackend.ts, t3nAdapter.ts
-│   │   └── infrastructure/             # fileStore.ts, nodeKeychain.ts, nodeNetworkTransport.ts, keychainTypes.ts, storage.ts
+│   │   ├── gateway/                    # Isolated HTTP/Static Gateway & CoreAuthorityPort (in-proc / 0600 UDS)
+│   │   ├── runtime/                    # Scoped Provider Host isolation (providerHostClient.ts, providerHostMain.ts)
+│   │   ├── modules/                    # 8 vertical capability owners (identity/lifecycle/credentials/policy/execution/audit/profiles/migration)
+│   │   └── infrastructure/             # AuthorityDatabase, fileEnvelopeStore.ts, nodeKeychain.ts, nodeNetworkTransport.ts, netAddressCheck.ts, cryptoPrimitives.ts
 │   ├── profile-spi/                    # Contract Boundary 2: vaultd <-> Profile (orthogonal Ports, v1 SPI & Testkit)
 │   └── profiles/                       # Runtime Module 3: Execution & ciphertext custody implementations
 │       ├── local/                      # LocalProfileProvider
 │       ├── remote-storage/             # RemoteCiphertextStoreProvider (encrypted CAS envelope store only; no KEK/DEK)
-│       ├── t3/                         # T3ProfileProvider + reference Wasmtime TEE contract (contracts/vault-proxy)
+│       ├── t3/                         # T3ProfileProvider, t3nAdapter & TEE contract (contracts/vault-proxy)
 │       └── template/                   # Third-party Profile SPI scaffold
-└── tests/                              # Vitest test suite (65 tests across 19 files)
+└── tests/                              # Vitest test suite (71 tests across 23 files)
 ```

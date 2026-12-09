@@ -68,8 +68,8 @@ flowchart LR
     A["外部 AI Agent<br/>(Cursor / Claude / OpenClaw)"] -->|"MCP stdio: vault_http_request<br/>(仅持有 {{vault.*}} 占位符)"| MCP["本地 MCP Server<br/>(dist/mcp/server.mjs)"]
     MCP -->|"Agent Bearer via .vaultd.json"| VD
 
-    VD -->|"EnclaveVault + Keychain/Argon2id"| FW{"策略防火墙<br/>(只读不删 / 禁 DELETE / Egress 域名白名单)"}
-    VD -->|"可选远端 TEE"| T3["Terminal 3 后端<br/>(Fail-Closed ExecutionProvider)"]
+    VD -->|"Kernel + 8 模块 + Keychain/Argon2id"| FW{"策略防火墙<br/>(只读不删 / 禁 DELETE / Egress 域名白名单)"}
+    VD -->|"按凭据 Profile + Provider Host"| T3["Terminal 3 TEE Profile<br/>(Fail-Closed 远程证明)"]
 
     FW -- "拒绝" --> LOG["独立 AuditJournal<br/>(vault.json.audit.json)"]
     FW -- "放行 (DNS Pinning)" --> API["目标 HTTPS API"] -->|"脱敏响应"| A
@@ -180,38 +180,38 @@ npm run build:all
 
 ```text
 ├── architecture/
-│   └── capabilities.yaml               # 机器校验的能力总账（Owner / 不变量 / 测试映射）
+│   ├── capabilities.yaml               # 机器校验的能力总账（Owner / 不变量 / 测试映射）
+│   └── module-ownership.yaml           # 垂直模块所有权与独占状态存储清单
 ├── Dockerfile                      # Self-Hosted Isolated Proxy 守护进程容器镜像
 ├── docs/
 │   ├── README.zh-CN.md                 # 中文文档
 │   ├── SECURITY_EXCEPTIONS.md          # 有期限的依赖漏洞豁免登记表
 │   └── SECURITY_MODEL.md               # 正式安全模型、威胁边界矩阵与密码学限制说明
 ├── scripts/
-│   ├── checkArchitectureBoundaries.mjs # 五模块与 vaultd 内部模块边界检查脚本（check:arch）
+│   ├── checkArchitectureBoundaries.mjs # 五模块、Gateway/Kernel/Runtime 与内部边界校验（check:arch）
 │   ├── checkCapabilityCoverage.mjs     # capabilities.yaml 覆盖率校验脚本
+│   ├── checkStateOwnership.mjs         # 模块独占存储与 State Ownership 校验（check:arch）
 │   └── securityCheck.mjs               # 零依赖 Secret 扫描与 SAST 静态分析脚本
 ├── packages/
 │   ├── clients/                        # 运行时模块 1：所有薄客户端（严格仅从 client-vaultd-api 导入契约）
-│   │   ├── shared/                     # remoteProxyBackend.ts 与共享客户端 API 适配
+│   │   ├── shared/                     # vaultdClientTransport.ts 与共享客户端 API 适配
 │   │   ├── web/                        # 瘦身 Web 控制面板（App.tsx、hooks/、components/*、i18n/）
-│   │   ├── cli/                        # vaultCli.ts（status, init, lock, unlock, passwd, rotate-dek）
+│   │   ├── cli/                        # vaultCli.ts（status, init, lock, unlock, passwd, rotate-dek, profiles, migrate, doctor）
 │   │   └── mcp/                        # Stdio MCP Server（server.ts、handler.ts + /v1/audit/self）
 │   ├── client-vaultd-api/              # 契约边界 1：Client <-> vaultd（v1 DTO、错误码、Scope、Helpers）
 │   ├── vaultd/src/                     # 运行时模块 2：唯一控制权威守护进程
-│   │   ├── bootstrap/                  # Profile 注册与守护进程装配入口
+│   │   ├── bootstrap/                  # Composition Root（authorityRuntime.ts、daemonMain.ts）
 │   │   ├── kernel/                     # AuthorityKernel、UnitOfWork、CapabilityPermitIssuer、InvariantRegistry
 │   │   ├── workflows/                  # executeCredentialWorkflow、migrateCredentialWorkflow、lockAuthorityWorkflow
-│   │   ├── modules/                    # 8 个隔离能力域模块（identity/lifecycle/credentials/policy/execution/audit/profiles/migration）
-│   │   ├── api/                        # server.ts（HTTP/HTTPS 网关、Origin/Host 防护、Bearer 鉴权与 UI 托管）
-│   │   ├── application/                # enclaveVault.ts、vaultLifecycle.ts、httpProxyExecutor.ts、executionProvider.ts
-│   │   ├── domain/                     # types.ts、crypto.ts、policyEngine.ts、ssrfGuard.ts、auditLedger.ts、tokenSessions.ts、responseScrubber.ts
-│   │   ├── profiles/                   # profileRouter.ts（每凭据路由）、vaultBackend.ts、t3nAdapter.ts
-│   │   └── infrastructure/             # fileStore.ts、nodeKeychain.ts、nodeNetworkTransport.ts、keychainTypes.ts、storage.ts
+│   │   ├── gateway/                    # 与 Authority Core 隔离的 HTTP/Static 网关与 CoreAuthorityPort（同进程 / 0600 UDS）
+│   │   ├── runtime/                    # Scoped Provider Host 进程/能力隔离层（providerHostClient.ts、providerHostMain.ts）
+│   │   ├── modules/                    # 8 个垂直隔离能力域模块（identity/lifecycle/credentials/policy/execution/audit/profiles/migration）
+│   │   └── infrastructure/             # AuthorityDatabase、fileEnvelopeStore.ts、nodeKeychain.ts、nodeNetworkTransport.ts、netAddressCheck.ts、cryptoPrimitives.ts
 │   ├── profile-spi/                    # 契约边界 2：vaultd <-> Profile（正交 Port、v1 SPI 与 Testkit）
 │   └── profiles/                       # 运行时模块 3：执行与密文存储实现
 │       ├── local/                      # LocalProfileProvider
 │       ├── remote-storage/             # RemoteCiphertextStoreProvider（纯密文 CAS 存储，不持有 KEK/DEK）
-│       ├── t3/                         # T3ProfileProvider + TEE 合约参考实现（contracts/vault-proxy）
+│       ├── t3/                         # T3ProfileProvider、t3nAdapter 与 TEE 合约（contracts/vault-proxy）
 │       └── template/                   # 第三方 Profile SPI 脚手架模板
-└── tests/                              # Vitest 测试套件（19 个测试文件、65 个用例）
+└── tests/                              # Vitest 测试套件（23 个测试文件、71 个用例）
 ```
