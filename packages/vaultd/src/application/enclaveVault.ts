@@ -52,6 +52,7 @@ export interface RedactedSecretView {
   credentialBinding?: {
     profileId: string;
     boundAtMs: number;
+    bindingRevision?: number;
   };
   syncedToT3n?: boolean;
 }
@@ -63,6 +64,7 @@ export interface EnclaveVaultOptions extends VaultLifecycleOptions {
   dnsResolver?: DnsResolver;
   pinnedFetch?: PinnedFetch;
   rateLimitStore?: RateLimitStore;
+  defaultProfileIdResolver?: () => string;
 }
 
 import { slugifyPlaceholder } from "../domain/policyEngine";
@@ -79,6 +81,7 @@ export class EnclaveVault {
   private readonly dnsResolver?: DnsResolver;
   private readonly pinnedFetch?: PinnedFetch;
   private readonly rateLimitStore?: RateLimitStore;
+  private defaultProfileIdResolver?: () => string;
   readonly ledger: AuditLedger;
 
   constructor(store: KeyValueStore = unifiedStorage, options: EnclaveVaultOptions = {}) {
@@ -86,7 +89,12 @@ export class EnclaveVault {
     this.dnsResolver = options.dnsResolver;
     this.pinnedFetch = options.pinnedFetch;
     this.rateLimitStore = options.rateLimitStore;
+    this.defaultProfileIdResolver = options.defaultProfileIdResolver;
     this.ledger = this.lifecycle.ledger;
+  }
+
+  setDefaultProfileIdResolver(resolver: () => string): void {
+    this.defaultProfileIdResolver = resolver;
   }
 
   isLocked(): boolean {
@@ -192,8 +200,9 @@ export class EnclaveVault {
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
       credentialBinding: {
-        profileId: input.profileId?.trim() || "local-vault",
+        profileId: input.profileId?.trim() || this.defaultProfileIdResolver?.() || "local-vault",
         boundAtMs: nowMs,
+        bindingRevision: 1,
       },
       syncedToT3n,
     };
@@ -314,26 +323,49 @@ export class EnclaveVault {
       placeholder: record.placeholder,
       headerName: record.headerName,
       headerPrefix: record.headerPrefix,
-      credentialBinding: record.credentialBinding ?? {
-        profileId: "local-vault",
-        boundAtMs: record.createdAtMs,
-      },
+      credentialBinding: record.credentialBinding
+        ? {
+            ...record.credentialBinding,
+            bindingRevision: record.credentialBinding.bindingRevision ?? 1,
+          }
+        : {
+            profileId: "local-vault",
+            boundAtMs: record.createdAtMs,
+            bindingRevision: 1,
+          },
     };
   }
 
   /**
-   * Audited credential migration across execution profiles (AR-P1-05):
-   * plan -> verify target readiness -> switch binding -> commit (or rollback on failure).
+   * Audited credential migration across execution profiles (AR-P1-05 / P06):
+   * plan -> verify target readiness -> prepare/copy sealed material -> switch binding -> commit (or rollback).
    */
   async migrateCredentialProfile(params: {
     credentialId: string;
     targetProfileId: string;
     verifyTargetReady: (profileId: string) => Promise<void>;
+    prepareMaterial?: (ctx: {
+      credentialId: string;
+      fromProfileId: string;
+      toProfileId: string;
+      sealedMaterial: {
+        ciphertextB64: string;
+        nonceB64: string;
+        version: number;
+        updatedAtMs: number;
+      };
+    }) => Promise<void>;
+    rollbackMaterial?: (ctx: {
+      credentialId: string;
+      fromProfileId: string;
+      toProfileId: string;
+    }) => Promise<void>;
     actor?: string;
   }): Promise<{
     credentialId: string;
     previousProfileId: string;
     targetProfileId: string;
+    bindingRevision: number;
     migratedAtMs: number;
   }> {
     this.lifecycle.requireUnlockedDek();
@@ -343,6 +375,8 @@ export class EnclaveVault {
       throw new Error(`Credential missing or revoked: ${params.credentialId}`);
     }
     const previousProfileId = record.credentialBinding?.profileId || "local-vault";
+    const previousRevision = record.credentialBinding?.bindingRevision ?? 1;
+    const nextRevision = previousRevision + 1;
     const actor = params.actor || "owner:admin";
     const nowMs = Date.now();
 
@@ -361,17 +395,34 @@ export class EnclaveVault {
         action: "MIGRATION_PLAN",
         previousProfileId,
         targetProfileId: params.targetProfileId,
+        expectedBindingRevision: previousRevision,
       },
     });
 
+    let materialPrepared = false;
     try {
       await params.verifyTargetReady(params.targetProfileId);
+      if (params.prepareMaterial) {
+        await params.prepareMaterial({
+          credentialId: record.id,
+          fromProfileId: previousProfileId,
+          toProfileId: params.targetProfileId,
+          sealedMaterial: {
+            ciphertextB64: record.ciphertextB64,
+            nonceB64: record.nonceB64,
+            version: record.version,
+            updatedAtMs: nowMs,
+          },
+        });
+        materialPrepared = true;
+      }
       const updatedRecord: SealedSecretRecord = {
         ...record,
         updatedAtMs: nowMs,
         credentialBinding: {
           profileId: params.targetProfileId,
           boundAtMs: nowMs,
+          bindingRevision: nextRevision,
         },
       };
       await this.lifecycle.writeEnvelope({
@@ -393,15 +444,29 @@ export class EnclaveVault {
           action: "MIGRATION_COMPLETED",
           previousProfileId,
           targetProfileId: params.targetProfileId,
+          bindingRevision: nextRevision,
+          materialPrepared,
         },
       });
       return {
         credentialId: record.id,
         previousProfileId,
         targetProfileId: params.targetProfileId,
+        bindingRevision: nextRevision,
         migratedAtMs: nowMs,
       };
     } catch (err) {
+      if (materialPrepared && params.rollbackMaterial) {
+        try {
+          await params.rollbackMaterial({
+            credentialId: record.id,
+            fromProfileId: previousProfileId,
+            toProfileId: params.targetProfileId,
+          });
+        } catch {
+          // preserve primary migration error
+        }
+      }
       await this.ledger.append({
         executionMode: "local-vault",
         actor,

@@ -185,14 +185,63 @@ export async function handleMcpMessage(
 
       if (toolName === "vault_audit_recent") {
         const limit = typeof args.limit === "number" && args.limit > 0 ? args.limit : 10;
-        const [entries, verification] = await Promise.all([
+        const selfReader = backend as VaultBackend & {
+          getSelfAuditEntries?: (opts?: { limit?: number }) => Promise<{
+            callerActorId: string;
+            scope: "admin" | "agent";
+            entries: Awaited<ReturnType<VaultBackend["getAuditEntries"]>>;
+          }>;
+        };
+
+        if (typeof selfReader.getSelfAuditEntries === "function") {
+          const selfAudit = await selfReader.getSelfAuditEntries({ limit });
+          let verification: unknown = {
+            valid: true,
+            scope: "caller-self",
+            note: "Caller-scoped audit slice (/v1/audit/self); full chain verification is Admin-only.",
+          };
+          if (selfAudit.scope === "admin") {
+            verification = await backend.verifyAuditChain();
+          }
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: toolTextResult({
+              scope: selfAudit.scope,
+              callerActorId: selfAudit.callerActorId,
+              verification,
+              recentEntries: selfAudit.entries.slice(-limit).reverse().map((e) => ({
+                seq: e.seq,
+                timestamp: e.timestamp,
+                actor: e.actor,
+                sessionId: e.sessionId,
+                credentialName: e.credentialName,
+                method: e.method,
+                targetUrl: e.targetUrl,
+                verdict: e.verdict,
+                phase: e.phase,
+                outcome: e.outcome,
+                statusCode: e.statusCode,
+                denyReason: e.denyReason,
+                entryHash: e.entryHash,
+              })),
+            }),
+          };
+        }
+
+        const callerFilter = typeof args.actor === "string" && args.actor.trim() ? args.actor.trim() : undefined;
+        const [allEntries, verification] = await Promise.all([
           backend.getAuditEntries(),
           backend.verifyAuditChain(),
         ]);
+        const entries = callerFilter
+          ? allEntries.filter((e) => e.actor === callerFilter)
+          : allEntries.filter((e) => e.actor.startsWith("mcp:") || e.actor.startsWith("agent:"));
         return {
           jsonrpc: "2.0",
           id,
           result: toolTextResult({
+            scope: "caller-self",
             verification,
             recentEntries: entries.slice(-limit).reverse().map((e) => ({
               seq: e.seq,
@@ -202,6 +251,8 @@ export async function handleMcpMessage(
               method: e.method,
               targetUrl: e.targetUrl,
               verdict: e.verdict,
+              phase: e.phase,
+              outcome: e.outcome,
               statusCode: e.statusCode,
               denyReason: e.denyReason,
               entryHash: e.entryHash,

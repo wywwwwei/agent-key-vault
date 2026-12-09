@@ -1,0 +1,12 @@
+{
+  "name": "@agent-key-vault/profile-remote-storage",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agent-key-vault/profile-spi": "1.0.0"
+  }
+}

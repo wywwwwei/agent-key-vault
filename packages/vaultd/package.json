@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     "./bootstrap": "./src/bootstrap/index.ts",
+    "./kernel": "./src/kernel/authorityKernel.ts",
+    "./workflows": "./src/workflows/executeCredentialWorkflow.ts",
     "./api": "./src/api/index.ts",
     "./application": "./src/application/index.ts",
     "./domain": "./src/domain/index.ts",

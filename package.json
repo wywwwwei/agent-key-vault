@@ -25,7 +25,7 @@
     "audit:prod": "npm audit --omit=dev --audit-level=critical",
     "scan:secrets": "node scripts/securityCheck.mjs --secrets",
     "scan:sast": "node scripts/securityCheck.mjs --sast",
-    "check:arch": "node scripts/checkArchitectureBoundaries.mjs",
+    "check:arch": "node scripts/checkArchitectureBoundaries.mjs && node scripts/checkCapabilityCoverage.mjs",
     "security:check": "npm run typecheck && npm run check:arch && npm test && npm run scan:secrets && npm run scan:sast",
     "typecheck": "node ./node_modules/typescript/lib/tsc.js --noEmit"
   },

@@ -1,4 +1,4 @@
-export type ProfileKind = "local" | "remote-vaultd" | "t3" | "third-party";
+export type ProfileKind = "local" | "remote-storage" | "t3" | "third-party";
 
 export type ProfileLifecycleState =
   | "DISCOVERED"

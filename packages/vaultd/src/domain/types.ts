@@ -114,6 +114,7 @@ export interface SealedSecretRecord {
   credentialBinding?: {
     profileId: string;
     boundAtMs: number;
+    bindingRevision?: number;
   };
   /** Whether this secret has been synced to Terminal 3 OrgData */
   syncedToT3n?: boolean;

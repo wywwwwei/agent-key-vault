@@ -1,0 +1,69 @@
+# Agent Key Vault — Authoritative Capability Coverage Ledger
+# Every security & architectural capability ID must declare an owner, invariants, and verifiable automated tests.
+
+capabilities:
+  - id: AR01..AR10
+    owner: kernel
+    commands: [IssueExecutionPermit, ExecuteCommand, VerifyInvariants]
+    invariants: [single-authority, single-use-permit, no-local-fallback]
+    tests: [tests/targetArchitecture.test.ts, tests/kernelAndWorkflows.test.ts]
+
+  - id: A01..A06
+    owner: identity
+    commands: [AuthenticateBearer, IssueSessionToken, RevokeToken, CheckHttpBoundary]
+    invariants: [fail-closed-auth, loopback-host-origin-guard, zero-plaintext-error]
+    tests: [tests/daemonSecurity.test.ts, tests/targetArchitecture.test.ts]
+
+  - id: V01..V08
+    owner: lifecycle
+    commands: [InitializeVault, UnlockVault, LockAuthority, ChangeMasterPassword, RotateDek]
+    invariants: [dek-zeroized-on-lock, permits-revoked-on-lock, no-corruption-on-bad-password]
+    tests: [tests/envelopeLifecycle.test.ts, tests/kernelAndWorkflows.test.ts]
+
+  - id: C01..C07
+    owner: credentials
+    commands: [AddCredential, UpdatePolicy, DeleteCredential, GetExecutionDescriptor]
+    invariants: [redacted-views-only, default-profile-on-create, actor-context-propagated]
+    tests: [tests/enclaveVault.test.ts, tests/actorContext.test.ts]
+
+  - id: N01..N09
+    owner: execution
+    commands: [EvaluatePolicy, ResolvePinnedDns, ExecutePinnedHttp, DryRunRequest]
+    invariants: [ssrf-ip-blocked, dns-rebinding-pinned, redirect-hop-checked, dryrun-no-unseal-no-send]
+    tests: [tests/ssrfAndRedirect.test.ts, tests/dryRun.test.ts, tests/securityRegression.test.ts]
+
+  - id: U01..U06
+    owner: audit
+    commands: [AppendSignedAudit, VerifyChain, RecoverDanglingIntents, QueryAuditPage, QueryCallerScope]
+    invariants: [hash-chain-ecdsa-p256, single-terminal-per-intent, caller-scoped-audit]
+    tests: [tests/auditLedger.test.ts, tests/auditStateMachine.test.ts, tests/scopedAudit.test.ts]
+
+  - id: W01..W07
+    owner: profiles
+    commands: [RegisterProfile, VerifyProfileReady, SetDefaultProfile, HealthCheck]
+    invariants: [no-remote-vaultd-loop, attestation-required-for-t3, no-global-backend-registry-bypass]
+    tests: [tests/remoteStorageProfile.test.ts, tests/targetArchitecture.test.ts]
+
+  - id: L01..L04
+    owner: lifecycle
+    commands: [LockAuthorityWorkflow, OfflineExclusiveLock]
+    invariants: [exclusive-offline-lock, atomic-lock-permit-revocation]
+    tests: [tests/targetArchitecture.test.ts, tests/kernelAndWorkflows.test.ts]
+
+  - id: M01..M04
+    owner: migration
+    commands: [PlanMigration, PrepareRemoteCiphertext, VerifyTarget, CommitBindingSwitch, RollbackMigration]
+    invariants: [ciphertext-only-cas-transfer, binding-revision-fenced, rollback-on-failure]
+    tests: [tests/kernelAndWorkflows.test.ts, tests/targetArchitecture.test.ts]
+
+  - id: P01..P08
+    owner: profiles
+    commands: [RouteByCredentialBinding, ProvisionRemoteCiphertext]
+    invariants: [per-credential-binding-isolation, fail-closed-missing-profile]
+    tests: [tests/remoteStorageProfile.test.ts, tests/targetArchitecture.test.ts]
+
+  - id: T01..T04
+    owner: execution
+    commands: [DryRunPolicyValidation, VerifyT3Attestation]
+    invariants: [dryrun-validated-not-sent, t3-attestation-fail-closed]
+    tests: [tests/dryRun.test.ts, tests/vaultBackend.test.ts]

@@ -382,6 +382,34 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     return res.entries;
   }
 
+  async getAuditPage(options?: { limit?: number; cursor?: string }): Promise<{
+    entries: AuditEntry[];
+    totalCount: number;
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> {
+    const params = new URLSearchParams();
+    if (options?.limit !== undefined) params.set("limit", String(options.limit));
+    if (options?.cursor) params.set("cursor", options.cursor);
+    const qs = params.toString();
+    return this.requestJson(`/v1/audit${qs ? `?${qs}` : ""}`);
+  }
+
+  async getSelfAuditEntries(options?: { limit?: number; cursor?: string }): Promise<{
+    callerActorId: string;
+    scope: "admin" | "agent";
+    entries: AuditEntry[];
+    totalCount: number;
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> {
+    const params = new URLSearchParams();
+    if (options?.limit !== undefined) params.set("limit", String(options.limit));
+    if (options?.cursor) params.set("cursor", options.cursor);
+    const qs = params.toString();
+    return this.requestJson(`/v1/audit/self${qs ? `?${qs}` : ""}`);
+  }
+
   verifyAuditChain(): Promise<LedgerVerificationResult> {
     return this.requestJson<LedgerVerificationResult>("/v1/audit/verify", {
       method: "POST",

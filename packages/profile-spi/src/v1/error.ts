@@ -4,7 +4,9 @@ export type ProfileSpiErrorCode =
   | "PROFILE_AUTH_FAILED"
   | "DELEGATION_LOOP_DETECTED"
   | "DELEGATION_HOP_LIMIT"
-  | "PROFILE_EXECUTION_FAILED";
+  | "PROFILE_EXECUTION_FAILED"
+  | "MIGRATION_CONFLICT"
+  | "MATERIAL_UNAVAILABLE";
 
 export class ProfileSpiError extends Error {
   readonly code: ProfileSpiErrorCode;

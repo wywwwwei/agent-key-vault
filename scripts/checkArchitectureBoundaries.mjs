@@ -71,9 +71,29 @@ for (const file of walkTsFiles(PACKAGES_DIR)) {
     if (rel.startsWith("packages/profiles/")) {
       if (
         spec.includes("vaultd/src/") ||
-        (spec.includes("@agent-key-vault/vaultd"))
+        spec.includes("@agent-key-vault/vaultd")
       ) {
         violations.push(`${rel}: profile implementation must not import vaultd internals "${spec}"`);
+      }
+    }
+
+    if (spec.includes("profile-remote-vaultd") || spec.includes("profiles/remote-vaultd")) {
+      violations.push(`${rel}: retired profile-remote-vaultd must not be imported ("${spec}")`);
+    }
+
+    if (rel.startsWith("packages/vaultd/src/modules/")) {
+      const modName = rel.split("/")[4];
+      const modImport = /modules\/([a-z0-9_-]+)/i.exec(spec);
+      if (modImport && modImport[1] !== modName) {
+        violations.push(
+          `${rel}: capability module "${modName}" must not import sibling module "${modImport[1]}" ("${spec}")`
+        );
+      }
+    }
+
+    if (rel.startsWith("packages/vaultd/src/kernel/")) {
+      if (spec.includes("/modules/") || spec.includes("/api/") || spec.includes("/workflows/")) {
+        violations.push(`${rel}: AuthorityKernel must stay domain-neutral (forbidden import "${spec}")`);
       }
     }
 

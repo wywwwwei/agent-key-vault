@@ -381,7 +381,10 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
   it("AR-P0-06..08 & AR-P1-04: Profile SPI contract testkit, per-credential routing, fail-closed missing profile, and delegation loop protection", async () => {
     const { runProfileContractTests } = await import("../packages/profile-spi/src/testkit/contractSuite");
     const { LocalProfileProvider } = await import("../packages/profiles/local/src/index");
-    const { RemoteVaultdProfileProvider } = await import("../packages/profiles/remote-vaultd/src/index");
+    const {
+      MemoryCiphertextCasStore,
+      RemoteCiphertextStoreProvider,
+    } = await import("../packages/profiles/remote-storage/src/index");
     const { T3ProfileProvider } = await import("../packages/profiles/t3/src/index");
     const { ProfileRouter } = await import("../packages/vaultd/src/profiles/profileRouter");
 
@@ -389,10 +392,18 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
       isUnlocked: () => true,
       executeLocal: async () => ({ status: 200, body: "local-ok" }),
     });
-    const remote = new RemoteVaultdProfileProvider({
-      authorityId: "auth-a",
-      baseUrl: "http://127.0.0.1:8787",
-      token: "agt_1",
+    const remote = new RemoteCiphertextStoreProvider({
+      profileId: "remote-storage",
+      storePort: new MemoryCiphertextCasStore(),
+      executeWithLocalAuthority: async () => ({
+        status: 200,
+        body: "remote-cas-ok",
+        evidence: {
+          effectiveProfileId: "remote-storage",
+          executionMode: "local-vault",
+          attested: false,
+        },
+      }),
     });
     const t3 = new T3ProfileProvider({
       isConnected: () => false,
@@ -465,27 +476,42 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
       )
     ).rejects.toThrow(/refusing fallback/i);
 
-    // AR-P1-04: Remote delegation loop detection
+    // P03: RemoteCiphertextStoreProvider fails closed when ciphertext CAS is missing
     await expect(
       remote.execute({
-          requestId: "req-loop",
-          credential: {
-            credentialId: "cred_rem",
-            placeholder: "{{vault.rem}}",
-            headerName: "Authorization",
-            headerPrefix: "Bearer ",
-          },
-          method: "GET",
-          url: "https://api.github.com/user",
-          delegation: {
-            requestId: "req-loop",
-            originAuthorityId: "auth-a",
-            authorityChain: ["auth-a"],
-            hopCount: 1,
-            maxHops: 3,
-          },
-        })
-      ).rejects.toThrow(/Delegation loop detected/i);
+        requestId: "req-missing-cas",
+        credential: {
+          credentialId: "cred_rem",
+          placeholder: "{{vault.rem}}",
+          headerName: "Authorization",
+          headerPrefix: "Bearer ",
+        },
+        method: "GET",
+        url: "https://api.github.com/user",
+      })
+    ).rejects.toThrow(/Sealed ciphertext missing/i);
+
+    // AR-P1-04: ProfileRouter delegation hop limit guard
+    await expect(
+      router.executeForCredential(existingCred, {
+        requestId: "req-hop-limit",
+        credential: {
+          credentialId: "cred_existing",
+          placeholder: "{{vault.ex}}",
+          headerName: "Authorization",
+          headerPrefix: "Bearer ",
+        },
+        method: "GET",
+        url: "https://api.github.com/user",
+        delegation: {
+          requestId: "req-hop-limit",
+          originAuthorityId: "auth-a",
+          authorityChain: ["auth-a"],
+          hopCount: 4,
+          maxHops: 3,
+        },
+      })
+    ).rejects.toThrow(/hop limit exceeded/i);
   });
 
   it("AR-P0-02, AR-P0-04, AR-P0-05, AR-P0-07..09: live vaultd ProfileRouter routing, ClientResponseMeta, REQUEST_STARTED/UNKNOWN recovery, and exclusive offline lock", async () => {

@@ -4,8 +4,19 @@ import * as http from "node:http";
 import * as https from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
-import { ProfileSpiError } from "@agent-key-vault/profile-spi";
+import { ProfileSpiError, type VaultStorePort } from "@agent-key-vault/profile-spi";
 import { EnclaveVault } from "../application/enclaveVault";
+import { AuthorityKernel } from "../kernel/authorityKernel";
+import { AuditModule } from "../modules/audit";
+import { CredentialsModule } from "../modules/credentials";
+import { ExecutionModule } from "../modules/execution";
+import { IdentityModule } from "../modules/identity";
+import { LifecycleModule } from "../modules/lifecycle";
+import { MigrationModule } from "../modules/migration";
+import { ProfilesModule } from "../modules/profiles";
+import { executeCredentialWorkflow } from "../workflows/executeCredentialWorkflow";
+import { lockAuthorityWorkflow } from "../workflows/lockAuthorityWorkflow";
+import { migrateCredentialWorkflow } from "../workflows/migrateCredentialWorkflow";
 import {
   FileKeyValueStore,
   getDefaultVaultFilePath,
@@ -24,6 +35,7 @@ export interface IsolatedDaemonOptions {
   vault: EnclaveVault;
   registry?: VaultBackendRegistry;
   profileRouter?: ProfileRouter;
+  kernel?: AuthorityKernel;
   tokenManager?: TokenSessionManager;
   authorityId?: string;
   adminToken: string;
@@ -189,8 +201,24 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
   } = options;
   const registry = options.registry ?? new VaultBackendRegistry(vault);
   const profileRouter = options.profileRouter;
+  const kernel = options.kernel ?? new AuthorityKernel();
   const authorityId = options.authorityId || `vaultd:${process.pid}`;
   const tokenManager = options.tokenManager ?? new TokenSessionManager();
+  const identityMod = new IdentityModule(tokenManager);
+  const lifecycleMod = new LifecycleModule(vault, kernel);
+  const credentialsMod = new CredentialsModule(vault);
+  const executionMod = new ExecutionModule(kernel);
+  const auditMod = new AuditModule(vault.ledger);
+  const profilesMod = profileRouter ? new ProfilesModule(profileRouter) : undefined;
+  const migrationMod = new MigrationModule(vault, kernel);
+  if (profileRouter) {
+    for (const provider of profileRouter.listProfiles()) {
+      const candidatePort = (provider as unknown as { storePort?: VaultStorePort }).storePort;
+      if (candidatePort) {
+        migrationMod.registerRemoteStore(provider.manifest.profileId, candidatePort);
+      }
+    }
+  }
   tokenManager.registerBootstrapToken({
     token: adminToken,
     scope: "admin",
@@ -203,12 +231,8 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
   });
   const seenDelegationTokens = new Set<string>();
 
-  const authenticate = (req: IncomingMessage): RedactedTokenSession | null => {
-    const auth = req.headers.authorization;
-    if (!auth || !auth.startsWith("Bearer ")) return null;
-    const token = auth.slice("Bearer ".length).trim();
-    return tokenManager.authenticate(token);
-  };
+  const authenticate = (req: IncomingMessage): RedactedTokenSession | null =>
+    identityMod.authenticateBearer(req.headers.authorization);
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const rawHostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
@@ -394,11 +418,16 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
 
       if (method === "POST" && path === "/v1/lock") {
         if (!requireAdmin()) return;
-        vault.lock();
+        const lockOutcome = await lockAuthorityWorkflow({
+          lifecycle: lifecycleMod,
+          audit: auditMod,
+          actor: "owner:admin",
+        });
         const status = await vault.getStatus();
         sendJson(res, 200, {
           ...meta,
           ...status,
+          revokedPermits: lockOutcome.revokedPermits,
           authoritativeState: {
             initialized: status.initialized,
             locked: status.locked,
@@ -464,12 +493,19 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
 
       if (method === "POST" && path === "/v1/secrets") {
         if (!requireAdmin()) return;
-        const body = await readJsonBody(req);
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const requestedProfileId =
+          typeof body.profileId === "string" && body.profileId.trim()
+            ? body.profileId.trim()
+            : profileRouter?.getDefaultProfileId();
         const created = await vault.addSecret(
-          body as unknown as Parameters<EnclaveVault["addSecret"]>[0],
+          {
+            ...(body as unknown as Parameters<EnclaveVault["addSecret"]>[0]),
+            profileId: requestedProfileId,
+          },
           "remote-isolated-proxy"
         );
-        sendJson(res, 201, { secret: created });
+        sendJson(res, 201, { ...meta, secret: created });
         return;
       }
 
@@ -569,37 +605,31 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
           }
         }
 
-        if (profileRouter) {
-          const descriptor = await vault.getCredentialExecutionDescriptor(credentialId);
+        if (profilesMod) {
           const idempotencyKey =
             typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined;
-          const spiResult = await profileRouter.executeForCredential(descriptor, {
-            requestId,
-            idempotencyKey,
-            credential: {
-              credentialId: descriptor.id,
-              placeholder: descriptor.placeholder,
-              headerName: descriptor.headerName,
-              headerPrefix: descriptor.headerPrefix,
+          const spiResult = await executeCredentialWorkflow(
+            {
+              kernel,
+              lifecycle: lifecycleMod,
+              credentials: credentialsMod,
+              profiles: profilesMod,
+              execution: executionMod,
             },
-            method: execMethod,
-            url: execUrl,
-            headers: execHeaders,
-            body: execBody,
-            timeoutMs: execTimeoutMs,
-            dryRun: execDryRun,
-            actorContext,
-            delegation:
-              body.delegation && typeof body.delegation === "object"
-                ? (body.delegation as {
-                    requestId: string;
-                    originAuthorityId: string;
-                    authorityChain: string[];
-                    hopCount: number;
-                    maxHops: number;
-                  })
-                : undefined,
-          });
+            {
+              requestId,
+              idempotencyKey,
+              credentialId,
+              method: execMethod,
+              url: execUrl,
+              headers: execHeaders,
+              body: execBody,
+              timeoutMs: execTimeoutMs,
+              dryRun: execDryRun,
+              actorContext,
+              delegation: rawDelegation,
+            }
+          );
           const allowed = spiResult.headers?.["x-akv-allowed"] !== "false";
           const denyReason = spiResult.headers?.["x-akv-deny-reason"] || undefined;
           const outcome =
@@ -842,33 +872,58 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
 
       if (method === "POST" && path.startsWith("/v1/credentials/") && path.endsWith("/migrate")) {
         if (!requireAdmin()) return;
-        if (!profileRouter) {
+        if (!profilesMod) {
           sendJson(res, 400, { ...meta, error: "ProfileRouter not configured", code: "BAD_REQUEST" });
           return;
         }
         const credId = decodeURIComponent(path.slice("/v1/credentials/".length, -"/migrate".length));
         const body = await readJsonBody(req);
         const targetProfileId = String(body.targetProfileId || "");
-        const outcome = await vault.migrateCredentialProfile({
-          credentialId: credId,
-          targetProfileId,
-          verifyTargetReady: async (pid) => {
-            await profileRouter.verifyProfileReady(pid);
+        const outcome = await migrateCredentialWorkflow(
+          {
+            kernel,
+            lifecycle: lifecycleMod,
+            profiles: profilesMod,
+            migration: migrationMod,
           },
-          actor: "owner:admin",
-        });
+          {
+            requestId,
+            credentialId: credId,
+            targetProfileId,
+            actor: "owner:admin",
+          }
+        );
         sendJson(res, 200, { ...meta, ...outcome });
         return;
       }
 
       if (method === "GET" && path === "/v1/audit") {
         if (!requireAdmin()) return;
-        const entries = await vault.ledger.getEntries();
         const limitParam = parsedUrl.searchParams.get("limit");
+        const cursorParam = parsedUrl.searchParams.get("cursor") ?? undefined;
         const limit = limitParam ? Math.max(1, Number(limitParam)) : undefined;
+        const page = await auditMod.queryAdminPage({ limit, cursor: cursorParam });
         sendJson(res, 200, {
           ...meta,
-          entries: limit ? entries.slice(-limit) : entries,
+          ...page,
+        });
+        return;
+      }
+
+      if (method === "GET" && path === "/v1/audit/self") {
+        const limitParam = parsedUrl.searchParams.get("limit");
+        const cursorParam = parsedUrl.searchParams.get("cursor") ?? undefined;
+        const limit = limitParam ? Math.max(1, Number(limitParam)) : 50;
+        const callerActor = identityMod.buildActorContext({
+          session: authSession,
+          overrideAgentId: options.agentId,
+        });
+        const page = await auditMod.queryCallerScope(callerActor, { limit, cursor: cursorParam });
+        sendJson(res, 200, {
+          ...meta,
+          callerActorId: callerActor.actorId,
+          scope: authSession.scope,
+          ...page,
         });
         return;
       }

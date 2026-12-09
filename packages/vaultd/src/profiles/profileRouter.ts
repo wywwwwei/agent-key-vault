@@ -98,6 +98,13 @@ export class ProfileRouter {
     req: ProfileExecutionRequest
   ): Promise<ProfileExecutionResult> {
     const provider = this.resolveForCredential(record);
+    if (req.delegation && req.delegation.hopCount > req.delegation.maxHops) {
+      throw new ProfileSpiError(
+        "DELEGATION_HOP_LIMIT",
+        provider.manifest.profileId,
+        `Delegation hop limit exceeded (${req.delegation.hopCount} > ${req.delegation.maxHops})`
+      );
+    }
     return provider.execute(req);
   }
 }
