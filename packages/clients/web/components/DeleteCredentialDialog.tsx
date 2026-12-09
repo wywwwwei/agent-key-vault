@@ -1,6 +1,6 @@
 import React, { useId, useState } from "react";
 import { AlertTriangle, ShieldAlert, Trash2 } from "lucide-react";
-import type { RedactedSecretView } from "../../../vaultd/src/application/enclaveVault";
+import type { RedactedSecretView } from "@agent-key-vault/client-vaultd-api";
 import { Dialog } from "./Dialog";
 
 interface DeleteCredentialDialogProps {

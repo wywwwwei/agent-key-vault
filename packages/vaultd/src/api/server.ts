@@ -800,6 +800,22 @@ export function createIsolatedDaemonHandler(options: IsolatedDaemonOptions) {
         return;
       }
 
+      if (method === "POST" && path === "/v1/ui/session") {
+        if (!requireAdmin()) return;
+        const body = await readJsonBody(req);
+        const requestedTtl =
+          typeof body.ttlMs === "number" && Number.isFinite(body.ttlMs)
+            ? Math.min(30 * 60_000, Math.max(60_000, body.ttlMs))
+            : 15 * 60_000;
+        const issued = tokenManager.issueSession({
+          scope: "admin",
+          label: typeof body.label === "string" ? body.label : "web-control-plane",
+          ttlMs: requestedTtl,
+        });
+        sendJson(res, 201, { ...meta, ...issued });
+        return;
+      }
+
       if (method === "GET" && path === "/v1/tokens") {
         if (!requireAdmin()) return;
         sendJson(res, 200, { ...meta, sessions: tokenManager.listSessions() });

@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import { KeyRound, Lock, ShieldAlert, ShieldCheck, Unlock } from "lucide-react";
-import type { VaultInitOptions } from "../../../vaultd/src/application/enclaveVault";
-import { VaultLockStatus } from "../../../vaultd/src/domain/types";
+import type { VaultInitOptions, VaultLockStatus } from "@agent-key-vault/client-vaultd-api";
 
 interface VaultLockGateProps {
   status: VaultLockStatus;

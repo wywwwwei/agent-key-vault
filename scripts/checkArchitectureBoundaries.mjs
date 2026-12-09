@@ -56,15 +56,12 @@ for (const file of walkTsFiles(PACKAGES_DIR)) {
 
     if (rel.startsWith("packages/clients/web/") || rel.startsWith("packages/clients/shared/")) {
       if (
-        !isTypeOnly &&
-        (spec.includes("packages/vaultd") ||
-          spec.includes("vaultd/src/application") ||
-          spec.includes("vaultd/src/infrastructure") ||
-          spec.includes("vaultd/src/api") ||
-          spec.includes("@agent-key-vault/vaultd") ||
-          spec.includes("@agent-key-vault/profile-"))
+        spec.includes("vaultd/src/") ||
+        spec.includes("packages/vaultd") ||
+        spec.includes("@agent-key-vault/vaultd") ||
+        spec.includes("@agent-key-vault/profile-")
       ) {
-        violations.push(`${rel}: browser/shared client must not runtime-import "${spec}"`);
+        violations.push(`${rel}: browser/shared client must strictly use @agent-key-vault/client-vaultd-api ("${spec}")`);
       }
     }
 

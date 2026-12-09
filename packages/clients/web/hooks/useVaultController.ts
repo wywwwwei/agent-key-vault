@@ -1,30 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AddSecretInput,
-  RedactedSecretView,
-  VaultInitOptions,
-} from "../../../vaultd/src/application/enclaveVault";
-import {
-  probeRemoteIsolatedProxy,
-  RemoteIsolatedProxyBackend,
-} from "../../shared/remoteProxyBackend";
-import type {
   AuditEntry,
+  AuthorityStatusView,
   CredentialPolicy,
   HttpMethod,
   LedgerVerificationResult,
+  ProfileStateView,
+  RedactedSecretView,
+  RedactedTokenSessionView,
   T3nEnvironment,
+  VaultInitOptions,
   VaultLockStatus,
-} from "../../../vaultd/src/domain/types";
-import type { VaultBackendStatus } from "../../../vaultd/src/profiles/vaultBackend";
-
-const SESSION_CONN_KEY = "agent_vault_daemon_conn";
-
-interface StoredDaemonConn {
-  baseUrl: string;
-  token: string;
-  label?: string;
-}
+} from "@agent-key-vault/client-vaultd-api";
+import { RemoteIsolatedProxyBackend, probeRemoteIsolatedProxy } from "../../shared/remoteProxyBackend";
 
 function readLoopbackMetaToken(): string | null {
   if (typeof document === "undefined") return null;
@@ -33,30 +22,11 @@ function readLoopbackMetaToken(): string | null {
   return token || null;
 }
 
-function loadSessionConnection(): StoredDaemonConn | null {
-  if (typeof sessionStorage === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(SESSION_CONN_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredDaemonConn>;
-    if (typeof parsed.baseUrl === "string" && typeof parsed.token === "string" && parsed.token.trim()) {
-      return {
-        baseUrl: parsed.baseUrl,
-        token: parsed.token,
-        label: typeof parsed.label === "string" ? parsed.label : undefined,
-      };
-    }
-  } catch {
-    // ignore malformed session entry
-  }
-  return null;
-}
-
-const DISCONNECTED_BACKEND_STATUS: VaultBackendStatus = {
+const DISCONNECTED_AUTHORITY_STATUS: AuthorityStatusView = {
   kind: "remote-proxy",
   executionMode: "remote-isolated-proxy",
   label: "Disconnected",
-  subtitle: "Connect to a running vaultd daemon",
+  subtitle: "Connect to a running vaultd authority",
   connected: false,
   hardwareTeeAttested: false,
   t3nState: {
@@ -80,49 +50,124 @@ const EMPTY_LOCK_STATUS: VaultLockStatus = {
 export function useVaultController() {
   const [backend, setBackend] = useState<RemoteIsolatedProxyBackend | null>(null);
   const backendRef = useRef<RemoteIsolatedProxyBackend | null>(null);
+  const refreshEpochRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
   const [secrets, setSecrets] = useState<RedactedSecretView[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
-  const [backendStatus, setBackendStatus] = useState<VaultBackendStatus>(DISCONNECTED_BACKEND_STATUS);
+  const [auditTotalCount, setAuditTotalCount] = useState(0);
+  const [auditNextCursor, setAuditNextCursor] = useState<string | null>(null);
+  const [auditHasMore, setAuditHasMore] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
+  const [profiles, setProfiles] = useState<ProfileStateView[]>([]);
+  const [defaultProfileId, setDefaultProfileId] = useState("local-vault");
+  const [tokens, setTokens] = useState<RedactedTokenSessionView[]>([]);
+
+  const [backendStatus, setBackendStatus] = useState<AuthorityStatusView>(
+    DISCONNECTED_AUTHORITY_STATUS
+  );
   const [lockStatus, setLockStatus] = useState<VaultLockStatus>(EMPTY_LOCK_STATUS);
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
 
-  const refreshState = useCallback(async (targetBackend: RemoteIsolatedProxyBackend | null = backendRef.current) => {
-    if (!targetBackend) {
-      setBackendStatus(DISCONNECTED_BACKEND_STATUS);
-      setLockStatus(EMPTY_LOCK_STATUS);
-      setSecrets([]);
-      setAuditEntries([]);
-      return;
-    }
+  const refreshState = useCallback(
+    async (targetBackend: RemoteIsolatedProxyBackend | null = backendRef.current) => {
+      if (!targetBackend) {
+        setBackendStatus(DISCONNECTED_AUTHORITY_STATUS);
+        setLockStatus(EMPTY_LOCK_STATUS);
+        setSecrets([]);
+        setAuditEntries([]);
+        setAuditTotalCount(0);
+        setAuditNextCursor(null);
+        setAuditHasMore(false);
+        setProfiles([]);
+        setTokens([]);
+        return;
+      }
 
-    try {
-      const [nextLock, nextSecrets, nextLogs, daemonBackend] = await Promise.all([
-        targetBackend.getLockStatus(),
-        targetBackend.listSecrets(),
-        targetBackend.getAuditEntries(),
-        targetBackend.getDaemonBackendStatus().catch(() => null),
-      ]);
-      setLockStatus(nextLock);
-      setSecrets(nextSecrets);
-      setAuditEntries(nextLogs);
+      const epoch = ++refreshEpochRef.current;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const [lockRes, secretsRes, auditRes, profilesRes, tokensRes, daemonRes] =
+        await Promise.allSettled([
+          targetBackend.getLockStatus(controller.signal),
+          targetBackend.listSecrets(controller.signal),
+          targetBackend.getAuditPage({ limit: 50 }, controller.signal),
+          targetBackend.listProfiles(controller.signal),
+          targetBackend.listTokens(controller.signal),
+          targetBackend.getDaemonBackendStatus(controller.signal),
+        ]);
+
+      // Discard stale out-of-order responses cleanly (UI-P1-01)
+      if (epoch !== refreshEpochRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      if (lockRes.status === "fulfilled") {
+        setLockStatus(lockRes.value);
+        setVaultError(null);
+      } else {
+        const msg = lockRes.reason instanceof Error ? lockRes.reason.message : String(lockRes.reason);
+        setVaultError(msg);
+      }
+
+      if (secretsRes.status === "fulfilled") {
+        setSecrets(secretsRes.value);
+      }
+
+      if (auditRes.status === "fulfilled") {
+        setAuditEntries(auditRes.value.entries);
+        setAuditTotalCount(auditRes.value.totalCount);
+        setAuditNextCursor(auditRes.value.nextCursor);
+        setAuditHasMore(auditRes.value.hasMore);
+        setAuditError(null);
+      } else {
+        setAuditError(
+          auditRes.reason instanceof Error ? auditRes.reason.message : "Failed to load audit page."
+        );
+      }
+
+      if (profilesRes.status === "fulfilled") {
+        setProfiles(profilesRes.value.profiles);
+        setDefaultProfileId(profilesRes.value.defaultProfileId);
+      }
+
+      if (tokensRes.status === "fulfilled") {
+        setTokens(tokensRes.value);
+      }
+
       const connStatus = targetBackend.getStatus();
-      if (daemonBackend?.status) {
+      if (daemonRes.status === "fulfilled" && daemonRes.value?.status) {
         setBackendStatus({
-          ...daemonBackend.status,
+          ...daemonRes.value.status,
           remoteState: connStatus.remoteState,
         });
       } else {
         setBackendStatus(connStatus);
       }
-      setVaultError(null);
-    } catch (err) {
-      setVaultError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
+    },
+    []
+  );
+
+  const loadMoreAudit = useCallback(async () => {
+    const active = backendRef.current;
+    if (!active || !auditHasMore || !auditNextCursor) return;
+    const page = await active.getAuditPage({ limit: 50, cursor: auditNextCursor });
+    setAuditEntries((prev) => {
+      const seen = new Set(prev.map((e) => e.seq));
+      const older = page.entries.filter((e) => !seen.has(e.seq));
+      return [...older, ...prev];
+    });
+    setAuditNextCursor(page.nextCursor);
+    setAuditHasMore(page.hasMore);
+    setAuditTotalCount(page.totalCount);
+  }, [auditHasMore, auditNextCursor]);
 
   const connectDaemon = useCallback(
-    async (params: { baseUrl: string; token: string; label?: string; persistSession?: boolean }) => {
+    async (params: { baseUrl: string; token: string; label?: string; exchangeShortLived?: boolean }) => {
       const probe = await probeRemoteIsolatedProxy({
         baseUrl: params.baseUrl,
         token: params.token,
@@ -137,21 +182,28 @@ export function useVaultController() {
         );
       }
 
-      const instance = new RemoteIsolatedProxyBackend(
-        { baseUrl: probe.baseUrl, token: params.token, label: params.label },
+      let activeToken = params.token.trim();
+      const rawInstance = new RemoteIsolatedProxyBackend(
+        { baseUrl: probe.baseUrl, token: activeToken, label: params.label },
         probe
       );
 
-      if (params.persistSession !== false && typeof sessionStorage !== "undefined") {
-        sessionStorage.setItem(
-          SESSION_CONN_KEY,
-          JSON.stringify({
-            baseUrl: probe.baseUrl,
-            token: params.token.trim(),
-            label: params.label,
-          })
-        );
+      // UI-P1-07: Mint short-lived in-memory UI session token rather than holding long-lived token in browser storage
+      if (params.exchangeShortLived !== false) {
+        try {
+          const uiSession = await rawInstance.exchangeUiSession("web-control-plane");
+          if (uiSession?.token) {
+            activeToken = uiSession.token;
+          }
+        } catch {
+          // Keep verified token in JS memory only if session endpoint unavailable
+        }
       }
+
+      const instance = new RemoteIsolatedProxyBackend(
+        { baseUrl: probe.baseUrl, token: activeToken, label: params.label },
+        probe
+      );
 
       backendRef.current = instance;
       setBackend(instance);
@@ -162,15 +214,20 @@ export function useVaultController() {
   );
 
   const disconnectDaemon = useCallback(() => {
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.removeItem(SESSION_CONN_KEY);
-    }
+    refreshEpochRef.current += 1;
+    abortRef.current?.abort();
     backendRef.current = null;
     setBackend(null);
-    setBackendStatus(DISCONNECTED_BACKEND_STATUS);
+    setBackendStatus(DISCONNECTED_AUTHORITY_STATUS);
     setLockStatus(EMPTY_LOCK_STATUS);
     setSecrets([]);
     setAuditEntries([]);
+    setAuditTotalCount(0);
+    setAuditNextCursor(null);
+    setAuditHasMore(false);
+    setAuditError(null);
+    setProfiles([]);
+    setTokens([]);
     setVaultError(null);
   }, []);
 
@@ -184,16 +241,6 @@ export function useVaultController() {
             baseUrl: window.location.origin,
             token: metaToken,
             label: "Local vaultd",
-            persistSession: false,
-          });
-          return;
-        }
-
-        const stored = loadSessionConnection();
-        if (stored) {
-          await connectDaemon({
-            ...stored,
-            persistSession: false,
           });
         }
       } catch (err) {
@@ -209,6 +256,7 @@ export function useVaultController() {
 
     return () => {
       cancelled = true;
+      abortRef.current?.abort();
     };
   }, [connectDaemon]);
 
@@ -218,7 +266,7 @@ export function useVaultController() {
       if (document.visibilityState === "visible") {
         void refreshState(backend);
       }
-    }, 2500);
+    }, 3000);
     return () => window.clearInterval(timer);
   }, [backend, refreshState]);
 
@@ -251,7 +299,8 @@ export function useVaultController() {
   );
 
   const lockVault = useCallback(async () => {
-    await requireBackend().lockVaultConfirmed();
+    const statusAfterLock = await requireBackend().lockVaultConfirmed();
+    setLockStatus(statusAfterLock);
     await refreshState();
   }, [requireBackend, refreshState]);
 
@@ -300,6 +349,39 @@ export function useVaultController() {
     [requireBackend, refreshState]
   );
 
+  const setDefaultProfile = useCallback(
+    async (profileId: string) => {
+      await requireBackend().setDefaultProfile(profileId);
+      await refreshState();
+    },
+    [requireBackend, refreshState]
+  );
+
+  const migrateCredential = useCallback(
+    async (credentialId: string, targetProfileId: string) => {
+      await requireBackend().migrateCredentialProfile(credentialId, targetProfileId);
+      await refreshState();
+    },
+    [requireBackend, refreshState]
+  );
+
+  const issueToken = useCallback(
+    async (params: { scope: "admin" | "agent"; label?: string; ttlMs?: number }) => {
+      const res = await requireBackend().issueToken(params);
+      await refreshState();
+      return res;
+    },
+    [requireBackend, refreshState]
+  );
+
+  const revokeToken = useCallback(
+    async (sessionId: string) => {
+      await requireBackend().revokeToken(sessionId);
+      await refreshState();
+    },
+    [requireBackend, refreshState]
+  );
+
   const verifyAuditChain = useCallback(async (): Promise<LedgerVerificationResult> => {
     return requireBackend().verifyAuditChain();
   }, [requireBackend]);
@@ -343,14 +425,8 @@ export function useVaultController() {
       baseUrl: window.location.origin,
       token: metaToken,
       label: "Local vaultd",
-      persistSession: false,
     });
   }, [connectDaemon]);
-
-  const switchDaemonToLocal = useCallback(async () => {
-    await requireBackend().switchDaemonToLocal();
-    await refreshState();
-  }, [requireBackend, refreshState]);
 
   const probeDaemonT3n = useCallback(
     async (env: T3nEnvironment, customUrl?: string) => {
@@ -387,6 +463,12 @@ export function useVaultController() {
     bootstrapping,
     secrets,
     auditEntries,
+    auditTotalCount,
+    auditHasMore,
+    auditError,
+    profiles,
+    defaultProfileId,
+    tokens,
     backendStatus,
     lockStatus,
     vaultError,
@@ -394,11 +476,15 @@ export function useVaultController() {
     connectDaemon,
     reconnectLocalDaemon,
     disconnectDaemon,
-    switchDaemonToLocal,
+    setDefaultProfile,
+    migrateCredential,
+    issueToken,
+    revokeToken,
     probeDaemonT3n,
     connectDaemonT3nEth,
     connectDaemonT3nApiKey,
     refreshState: () => refreshState(),
+    loadMoreAudit,
     initializeVault,
     unlockVault,
     lockVault,

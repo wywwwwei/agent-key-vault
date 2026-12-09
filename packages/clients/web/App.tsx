@@ -1,27 +1,39 @@
-import React, { useState } from "react";
+import React, { useCallback, useState } from "react";
 import { Loader2 } from "lucide-react";
+import type { RedactedSecretView } from "@agent-key-vault/client-vaultd-api";
 import { AddCredentialModal } from "./components/AddCredentialModal";
 import { AuditLogPanel } from "./components/AuditLogPanel";
 import { DaemonConnectGate } from "./components/DaemonConnectGate";
 import { McpSetupModal } from "./components/McpSetupModal";
 import { PolicyTestModal } from "./components/PolicyTestModal";
+import { ProfileBindingModal } from "./components/ProfileBindingModal";
+import { ToastRegion, type ToastItem } from "./components/ToastRegion";
 import { ActiveTab, TopBar } from "./components/TopBar";
-import { VaultBackendModal } from "./components/VaultBackendModal";
 import { VaultLockGate } from "./components/VaultLockGate";
 import { VaultPanel } from "./components/VaultPanel";
 import { VaultSecurityModal } from "./components/VaultSecurityModal";
-import type { RedactedSecretView } from "../../vaultd/src/application/enclaveVault";
 import { useVaultController } from "./hooks/useVaultController";
+import type { UiLocale } from "./i18n/messages";
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>("vault");
+  const [locale, setLocale] = useState<UiLocale>("en");
   const [addModalOpen, setAddModalOpen] = useState(false);
-  const [backendModalOpen, setBackendModalOpen] = useState(false);
+  const [profilesModalOpen, setProfilesModalOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [testingSecret, setTestingSecret] = useState<RedactedSecretView | null>(null);
   const [locking, setLocking] = useState(false);
   const [lockError, setLockError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const pushToast = useCallback((tone: ToastItem["tone"], message: string) => {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3200);
+  }, []);
 
   const {
     daemonConnected,
@@ -29,6 +41,12 @@ export const App: React.FC = () => {
     bootstrapping,
     secrets,
     auditEntries,
+    auditTotalCount,
+    auditHasMore,
+    auditError,
+    profiles,
+    defaultProfileId,
+    tokens,
     backendStatus,
     lockStatus,
     vaultError,
@@ -36,11 +54,15 @@ export const App: React.FC = () => {
     connectDaemon,
     reconnectLocalDaemon,
     disconnectDaemon,
-    switchDaemonToLocal,
+    setDefaultProfile,
+    migrateCredential,
+    issueToken,
+    revokeToken,
     probeDaemonT3n,
     connectDaemonT3nEth,
     connectDaemonT3nApiKey,
     refreshState,
+    loadMoreAudit,
     initializeVault,
     unlockVault,
     lockVault,
@@ -64,9 +86,13 @@ export const App: React.FC = () => {
       await lockVault();
       setSecurityModalOpen(false);
       setAddModalOpen(false);
+      setProfilesModalOpen(false);
       setTestingSecret(null);
+      pushToast("info", "Vault locked cleanly and active execution permits revoked.");
     } catch (err) {
-      setLockError(err instanceof Error ? err.message : "Authority refused or failed lock request.");
+      const msg = err instanceof Error ? err.message : "Authority refused or failed lock request.";
+      setLockError(msg);
+      pushToast("error", msg);
     } finally {
       setLocking(false);
     }
@@ -79,16 +105,20 @@ export const App: React.FC = () => {
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
+        locale={locale}
+        onToggleLocale={() => setLocale((l) => (l === "en" ? "zh" : "en"))}
         backendStatus={backendStatus}
         lockStatus={lockStatus}
         daemonConnected={daemonConnected}
+        locking={locking}
+        defaultProfileId={defaultProfileId}
         secretCount={secrets.length}
-        auditCount={auditEntries.length}
+        auditCount={auditTotalCount || auditEntries.length}
         deniedCount={deniedCount}
-        onOpenBackendModal={() => setBackendModalOpen(true)}
+        onOpenProfilesModal={() => setProfilesModalOpen(true)}
         onOpenMcpModal={() => setMcpModalOpen(true)}
         onOpenSecurityModal={() => setSecurityModalOpen(true)}
-        onLockVault={handleLock}
+        onLockVault={() => void handleLock()}
       />
 
       <main
@@ -126,11 +156,17 @@ export const App: React.FC = () => {
             onUpdatePolicy={updatePolicy}
             onDeleteSecret={deleteSecret}
             onTestSecret={(s) => setTestingSecret(s)}
+            onOpenProfiles={() => setProfilesModalOpen(true)}
+            onNotify={(msg) => pushToast("success", msg)}
           />
         ) : (
           <AuditLogPanel
             entries={auditEntries}
+            totalCount={auditTotalCount}
+            hasMore={auditHasMore}
+            auditError={auditError}
             onRefresh={refreshState}
+            onLoadMore={loadMoreAudit}
             onVerifyChain={verifyAuditChain}
             onSimulateTamper={simulateTamperCheck}
           />
@@ -140,7 +176,10 @@ export const App: React.FC = () => {
       <AddCredentialModal
         open={addModalOpen}
         onClose={() => setAddModalOpen(false)}
-        onSubmit={addSecret}
+        onSubmit={async (input) => {
+          await addSecret(input);
+          pushToast("success", `Sealed "${input.name}" into Vault (${defaultProfileId}).`);
+        }}
       />
 
       <PolicyTestModal
@@ -164,19 +203,31 @@ export const App: React.FC = () => {
         onRotateDek={rotateDek}
       />
 
-      <VaultBackendModal
-        open={backendModalOpen}
-        onClose={() => setBackendModalOpen(false)}
+      <ProfileBindingModal
+        open={profilesModalOpen}
+        onClose={() => setProfilesModalOpen(false)}
         status={backendStatus}
         connected={daemonConnected}
         hasLoopbackToken={hasLoopbackToken}
-        onReconnectLocal={reconnectLocalDaemon}
-        onSwitchDaemonToLocal={switchDaemonToLocal}
-        onConnectDaemon={connectDaemon}
-        onDisconnectDaemon={disconnectDaemon}
+        profiles={profiles}
+        defaultProfileId={defaultProfileId}
+        secrets={secrets}
+        tokens={tokens}
+        onSetDefaultProfile={setDefaultProfile}
+        onMigrateCredential={migrateCredential}
+        onIssueToken={issueToken}
+        onRevokeToken={revokeToken}
         onProbeT3n={probeDaemonT3n}
         onConnectEth={connectDaemonT3nEth}
         onConnectApiKey={connectDaemonT3nApiKey}
+        onReconnectLocal={reconnectLocalDaemon}
+        onConnectDaemon={connectDaemon}
+        onDisconnectDaemon={disconnectDaemon}
+      />
+
+      <ToastRegion
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
       />
     </div>
   );

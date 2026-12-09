@@ -1,7 +1,6 @@
 import React, { useEffect, useId, useState } from "react";
 import { FlaskConical, Play, ShieldAlert, ShieldCheck } from "lucide-react";
-import type { EnclaveHttpResponse, RedactedSecretView } from "../../../vaultd/src/application/enclaveVault";
-import { HttpMethod } from "../../../vaultd/src/domain/types";
+import type { EnclaveHttpResponse, HttpMethod, RedactedSecretView } from "@agent-key-vault/client-vaultd-api";
 import { Dialog } from "./Dialog";
 
 interface PolicyTestModalProps {

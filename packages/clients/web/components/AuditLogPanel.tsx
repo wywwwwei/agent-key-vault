@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Download,
   FileCheck2,
   FlaskConical,
@@ -9,11 +10,15 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
-import { AuditEntry, LedgerVerificationResult } from "../../../vaultd/src/domain/types";
+import type { AuditEntry, LedgerVerificationResult } from "@agent-key-vault/client-vaultd-api";
 
 interface AuditLogPanelProps {
   entries: AuditEntry[];
+  totalCount: number;
+  hasMore: boolean;
+  auditError?: string | null;
   onRefresh: () => Promise<void>;
+  onLoadMore: () => Promise<void>;
   onVerifyChain: () => Promise<LedgerVerificationResult>;
   onSimulateTamper: () => Promise<{
     tamperedSeq: number;
@@ -23,17 +28,23 @@ interface AuditLogPanelProps {
 
 export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
   entries,
+  totalCount,
+  hasMore,
+  auditError,
   onRefresh,
+  onLoadMore,
   onVerifyChain,
   onSimulateTamper,
 }) => {
   const [filter, setFilter] = useState<"ALL" | "ALLOWED" | "DENIED" | "VAULT_MUTATION">("ALL");
+  const [useUtc, setUseUtc] = useState(false);
   const [verifyReport, setVerifyReport] = useState<LedgerVerificationResult | null>(null);
   const [tamperReport, setTamperReport] = useState<{
     tamperedSeq: number;
     verification: LedgerVerificationResult;
   } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const filtered = entries
     .filter((e) => (filter === "ALL" ? true : e.verdict === filter))
@@ -46,6 +57,15 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
       await onRefresh();
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const handleLoadMore = async () => {
+    setLoadingMore(true);
+    try {
+      await onLoadMore();
+    } finally {
+      setLoadingMore(false);
     }
   };
 
@@ -80,6 +100,9 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const formatTimestamp = (entry: AuditEntry) =>
+    useUtc ? new Date(entry.timestampMs).toISOString() : new Date(entry.timestampMs).toLocaleString();
+
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -88,16 +111,27 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             <FileCheck2 className="w-5 h-5 text-emerald-400" />
             Access &amp; Denial Audit Log
           </h2>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            SHA-256 hash-chained &amp; ECDSA-signed log: detects corruption, truncation, and unsigned edits (anchor exported proofs externally against local key compromise).
+          <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
+            Local SHA-256 hash chain &amp; ECDSA P-256 signed journal (showing {entries.length} of{" "}
+            {totalCount || entries.length}). Export JSON backups externally against full-chain local re-signing.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={handleRefresh}
-            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500"
+            onClick={() => setUseUtc((u) => !u)}
+            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500"
+            title="Switch between Local time and UTC ISO timestamps"
+          >
+            <Clock className="w-3.5 h-3.5 text-slate-400" />
+            {useUtc ? "UTC" : "Local"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleRefresh()}
+            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500"
             title="Sync latest entries from Vault storage / MCP"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
@@ -106,8 +140,8 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
 
           <button
             type="button"
-            onClick={handleVerify}
-            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
+            onClick={() => void handleVerify()}
+            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             Verify Chain
@@ -115,8 +149,8 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
 
           <button
             type="button"
-            onClick={handleTamperTest}
-            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
+            onClick={() => void handleTamperTest()}
+            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
           >
             <FlaskConical className="w-3.5 h-3.5" />
             Tamper Test
@@ -126,7 +160,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             type="button"
             onClick={handleExportProof}
             disabled={entries.length === 0}
-            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500 disabled:opacity-50"
+            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
             Export JSON
@@ -134,9 +168,15 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
         </div>
       </div>
 
+      {auditError && (
+        <div className="rounded-lg px-3.5 py-2.5 border bg-rose-500/10 border-rose-500/40 text-rose-200 text-xs sm:text-sm">
+          Audit Query Error: {auditError}
+        </div>
+      )}
+
       {verifyReport && (
         <div
-          className={`rounded-lg px-3.5 py-2.5 border text-xs flex items-start gap-2 ${
+          className={`rounded-lg px-3.5 py-2.5 border text-xs sm:text-sm flex items-start gap-2 ${
             verifyReport.valid
               ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-200"
               : "bg-rose-500/10 border-rose-500/40 text-rose-200"
@@ -150,9 +190,9 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
           <div>
             {verifyReport.valid ? (
               <span>
-                Chain verification passed for <strong>{verifyReport.checkedCount}</strong>{" "}
-                entries (SHA-256 links &amp; ECDSA P-256 signatures consistent). Compare head
-                hash against an external backup to detect full-chain local re-signing.
+                Chain verification passed for <strong>{verifyReport.checkedCount}</strong> entries (SHA-256
+                links &amp; ECDSA P-256 signatures consistent). Compare head hash against an external JSON export
+                to verify against local key compromise.
               </span>
             ) : (
               <span>{verifyReport.error}</span>
@@ -162,18 +202,15 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
       )}
 
       {tamperReport && (
-        <div className="rounded-lg px-3.5 py-2.5 border bg-amber-500/10 border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
+        <div className="rounded-lg px-3.5 py-2.5 border bg-amber-500/10 border-amber-500/40 text-amber-200 text-xs sm:text-sm flex items-start gap-2">
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
             <div className="font-semibold">
-              Naive-Edit Detection Simulation (Non-Destructive Clone): Edited Seq #{tamperReport.tamperedSeq}
+              Unsigned Edit Detection Test (Non-Destructive Clone): Simulated Seq #{tamperReport.tamperedSeq}
             </div>
             <div>
-              Verifier caught the unsigned edit:{" "}
-              <code className="text-rose-300">
-                {tamperReport.verification.error}
-              </code>{" "}
-              (your stored ledger was not modified).
+              Verifier caught modification:{" "}
+              <code className="text-rose-300">{tamperReport.verification.error}</code> (stored ledger intact).
             </div>
           </div>
         </div>
@@ -202,7 +239,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             key={tab.key}
             type="button"
             onClick={() => setFilter(tab.key)}
-            className={`text-[11px] px-2.5 py-1 rounded-md border transition-colors ${
+            className={`min-h-[36px] text-xs px-3 py-1 rounded-md border transition-colors ${
               filter === tab.key
                 ? "bg-slate-800 border-slate-600 text-slate-100"
                 : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
@@ -213,18 +250,17 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
         ))}
       </div>
 
-      {/* Ledger entries */}
       {filtered.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-500">
-          No audit records yet. Add a credential, click &ldquo;Test Rule&rdquo;, or invoke via MCP.
+        <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center text-xs sm:text-sm text-slate-400">
+          No audit records match the active filter.
         </div>
       ) : (
-        <div className="space-y-2 max-h-[68vh] overflow-y-auto pr-1">
+        <div className="space-y-2.5 max-h-[68vh] overflow-y-auto pr-1">
           {filtered.map((entry) => (
             <div
               key={entry.seq}
-              className={`rounded-xl border p-3 text-xs space-y-1.5 ${
-                entry.verdict === "DENIED"
+              className={`rounded-xl border p-3.5 text-xs space-y-2 ${
+                entry.verdict === "DENIED" || entry.phase === "UNKNOWN" || entry.phase === "FAILED"
                   ? "bg-rose-950/15 border-rose-500/35"
                   : entry.verdict === "ALLOWED"
                   ? "bg-slate-900/75 border-slate-800"
@@ -232,12 +268,10 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
               }`}
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[11px] text-slate-400">
-                    #{entry.seq}
-                  </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-xs text-slate-400">#{entry.seq}</span>
                   <span
-                    className={`font-mono text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                    className={`font-mono text-[11px] px-2 py-0.5 rounded font-semibold ${
                       entry.verdict === "DENIED"
                         ? "bg-rose-500/20 text-rose-300 border border-rose-500/30"
                         : entry.verdict === "ALLOWED"
@@ -245,43 +279,76 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
                         : "bg-sky-500/15 text-sky-300 border border-sky-500/30"
                     }`}
                   >
-                    {entry.verdict}
+                    {entry.phase ?? entry.verdict}
                     {entry.statusCode ? ` ${entry.statusCode}` : ""}
                   </span>
-                  <span className="font-mono text-[11px] text-slate-200">
-                    {entry.method}
-                  </span>
-                  <span className="text-[11px] text-slate-400">
+                  {entry.outcome && (
+                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
+                      {entry.outcome}
+                    </span>
+                  )}
+                  {entry.sent === false && (
+                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                      Not Sent
+                    </span>
+                  )}
+                  <span className="font-mono text-xs text-slate-200">{entry.method}</span>
+                  <span className="text-xs text-slate-400">
                     {entry.credentialName} ({entry.placeholder})
                   </span>
                 </div>
-                <span className="font-mono text-[10px] text-slate-500">
-                  {new Date(entry.timestampMs).toLocaleString()}
+                <span className="font-mono text-[11px] text-slate-400">
+                  {formatTimestamp(entry)}
                 </span>
               </div>
 
-              <div className="font-mono text-[11px] text-sky-300/90 break-all">
-                {entry.targetUrl}
-              </div>
+              <div className="font-mono text-xs text-sky-300/90 break-all">{entry.targetUrl}</div>
 
               {entry.denyReason && (
-                <div className="text-[11px] text-rose-300 bg-rose-500/10 rounded px-2 py-1 border border-rose-500/20">
-                  Deny Reason: {entry.denyReason}
+                <div className="text-xs text-rose-300 bg-rose-500/10 rounded px-2.5 py-1.5 border border-rose-500/20">
+                  Deny / Failure Reason: {entry.denyReason}
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/70 text-[10px] font-mono text-slate-500">
-                <span>
-                  Actor: <span className="text-slate-300">{entry.actor}</span> ·
-                  Policy: <span className="text-slate-300">{entry.policySummary}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70 text-[11px] font-mono text-slate-400">
+                <span className="flex flex-wrap gap-x-2">
+                  <span>
+                    Actor: <span className="text-slate-200">{entry.actor}</span>
+                  </span>
+                  {entry.sessionId && (
+                    <span>
+                      Session: <span className="text-slate-300">{entry.sessionId}</span>
+                    </span>
+                  )}
+                  <span>
+                    Provider: <span className="text-slate-300">{entry.effectiveProvider ?? entry.executionMode}</span>
+                  </span>
+                  {entry.intentSeq !== undefined && (
+                    <span>
+                      Intent: <span className="text-slate-300">#{entry.intentSeq}</span>
+                    </span>
+                  )}
                 </span>
                 <span className="truncate max-w-full">
-                  Hash: <span className="text-emerald-400/90">{entry.entryHash.slice(0, 14)}…</span>{" "}
-                  ← Prev: {entry.prevHash.slice(0, 10)}… · Sig: ECDSA-P256✓
+                  Hash: <span className="text-emerald-400/90">{entry.entryHash.slice(0, 14)}…</span> ·
+                  Sig: ECDSA-P256✓
                 </span>
               </div>
             </div>
           ))}
+
+          {hasMore && (
+            <div className="pt-2 text-center">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => void handleLoadMore()}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 hover:border-emerald-500/40 disabled:opacity-50"
+              >
+                {loadingMore ? "Loading older entries..." : "Load Older Audit Entries"}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>

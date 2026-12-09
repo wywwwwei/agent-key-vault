@@ -1,25 +1,25 @@
-import type {
-  AddSecretInput,
-  EnclaveHttpRequest,
-  EnclaveHttpResponse,
-  RedactedSecretView,
-  VaultInitOptions,
-} from "../../vaultd/src/application/enclaveVault";
 import {
-  AuditEntry,
-  CredentialPolicy,
-  LedgerVerificationResult,
-  RemoteProxyConnectionState,
-  T3nConnectionState,
-  T3nEnvironment,
-  VaultCorruptedError,
-  VaultError,
-  VaultLockedError,
-  VaultLockStatus,
-  VaultVersionConflictError,
-  InvalidMasterPasswordError,
-} from "../../vaultd/src/domain/types";
-import type { PlannerCapability, VaultBackend, VaultBackendStatus } from "../../vaultd/src/profiles/vaultBackend";
+  ClientVaultError,
+  type AddSecretInput,
+  type AuditEntry,
+  type AuditPageResponse,
+  type AuthorityStatusView,
+  type CredentialPolicy,
+  type EnclaveHttpRequest,
+  type EnclaveHttpResponse,
+  type LedgerVerificationResult,
+  type McpSetupView,
+  type PlannerCapability,
+  type ProfilesSnapshotResponse,
+  type RedactedSecretView,
+  type RedactedTokenSessionView,
+  type RemoteProxyConnectionState,
+  type T3nConnectionState,
+  type T3nEnvironment,
+  type TokenScope,
+  type VaultInitOptions,
+  type VaultLockStatus,
+} from "@agent-key-vault/client-vaultd-api";
 
 export interface RemoteProxyConnectParams {
   baseUrl: string;
@@ -123,9 +123,9 @@ export async function testRemoteIsolatedProxy(
       };
     }
 
-    const [statusRes, backendRes] = await Promise.all([
+    const [statusRes, profilesRes] = await Promise.all([
       fetch(`${normalizedUrl}/v1/status`, { headers }),
-      fetch(`${normalizedUrl}/v1/backend/status`, { headers }),
+      fetch(`${normalizedUrl}/v1/profiles`, { headers }),
     ]);
 
     if (!statusRes.ok) {
@@ -137,8 +137,8 @@ export async function testRemoteIsolatedProxy(
       };
     }
 
-    const backendJson = backendRes.ok
-      ? ((await backendRes.json().catch(() => ({}))) as { status?: { kind?: string } })
+    const profilesJson = profilesRes.ok
+      ? ((await profilesRes.json().catch(() => ({}))) as { defaultProfileId?: string })
       : {};
 
     return {
@@ -147,7 +147,7 @@ export async function testRemoteIsolatedProxy(
       role: healthJson.role,
       initialized: healthJson.initialized,
       locked: healthJson.locked,
-      backendKind: backendJson.status?.kind || "remote-proxy",
+      backendKind: profilesJson.defaultProfileId || "local-vault",
     };
   } catch (err) {
     return {
@@ -159,13 +159,12 @@ export async function testRemoteIsolatedProxy(
 }
 
 /**
- * VaultBackend implementation talking to a Self-Hosted Isolated Proxy Daemon
- * (local container, LAN host, or cloud server such as Aliyun ECS).
- * Secrets never touch the local AI Agent host's filesystem or memory.
+ * Pure contract-driven client transport talking to authoritative `vaultd` HTTP endpoints.
+ * Imports strictly from `@agent-key-vault/client-vaultd-api`.
  */
-export class RemoteIsolatedProxyBackend implements VaultBackend {
+export class RemoteIsolatedProxyBackend {
   readonly kind = "remote-proxy" as const;
-  private readonly baseUrl: string;
+  readonly baseUrl: string;
   private readonly token: string;
   private state: RemoteProxyConnectionState;
 
@@ -180,10 +179,7 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     };
   }
 
-  private async requestJson<T>(
-    path: string,
-    init: RequestInit = {}
-  ): Promise<T> {
+  private async requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       ...init,
       headers: {
@@ -196,23 +192,12 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     if (!res.ok) {
       const msg = typeof payload.error === "string" ? payload.error : `Remote proxy HTTP ${res.status}`;
       const code = typeof payload.code === "string" ? payload.code : "REMOTE_PROXY_ERROR";
-      switch (code) {
-        case "VAULT_LOCKED":
-          throw new VaultLockedError(msg);
-        case "INVALID_MASTER_PASSWORD":
-          throw new InvalidMasterPasswordError(msg);
-        case "VAULT_CORRUPTED":
-          throw new VaultCorruptedError(msg);
-        case "VAULT_VERSION_CONFLICT":
-          throw new VaultVersionConflictError(msg);
-        default:
-          throw new VaultError(code, msg);
-      }
+      throw new ClientVaultError(code, msg);
     }
     return payload as T;
   }
 
-  getStatus(): VaultBackendStatus {
+  getStatus(): AuthorityStatusView {
     const hostLabel = (() => {
       try {
         return new URL(this.baseUrl).host;
@@ -223,8 +208,8 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     return {
       kind: "remote-proxy",
       executionMode: "remote-isolated-proxy",
-      label: this.state.label?.trim() || `Isolated Proxy (${hostLabel})`,
-      subtitle: `Remote process-isolated Vault · ${this.baseUrl}${
+      label: this.state.label?.trim() || `Authority (${hostLabel})`,
+      subtitle: `Process-isolated vaultd · ${this.baseUrl}${
         this.state.role ? ` · role:${this.state.role}` : ""
       }`,
       connected: this.state.connected,
@@ -232,15 +217,25 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
       remoteState: this.state,
       t3nState: {
         connected: false,
-        environment: "testnet" as T3nEnvironment,
+        environment: "testnet",
         nodeUrl: "",
         attestationVerified: false,
       },
     };
   }
 
-  getLockStatus(): Promise<VaultLockStatus> {
-    return this.requestJson<VaultLockStatus>("/v1/status");
+  async exchangeUiSession(label = "web-control-plane"): Promise<{
+    token: string;
+    session: RedactedTokenSessionView;
+  }> {
+    return this.requestJson("/v1/ui/session", {
+      method: "POST",
+      body: JSON.stringify({ label, ttlMs: 15 * 60_000 }),
+    });
+  }
+
+  getLockStatus(signal?: AbortSignal): Promise<VaultLockStatus> {
+    return this.requestJson<VaultLockStatus>("/v1/status", { signal });
   }
 
   initializeVault(options?: VaultInitOptions): Promise<VaultLockStatus> {
@@ -293,9 +288,8 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     });
   }
 
-  async listSecrets(): Promise<RedactedSecretView[]> {
+  async listSecrets(signal?: AbortSignal): Promise<RedactedSecretView[]> {
     if (this.state.role === "agent") {
-      // Agent-scoped tokens read capabilities (no secret admin metadata)
       const caps = await this.getCapabilities();
       return caps.map((c) => ({
         id: c.id,
@@ -324,7 +318,7 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
         updatedAtMs: 0,
       }));
     }
-    const res = await this.requestJson<{ secrets: RedactedSecretView[] }>("/v1/secrets");
+    const res = await this.requestJson<{ secrets: RedactedSecretView[] }>("/v1/secrets", { signal });
     return res.secrets;
   }
 
@@ -382,27 +376,23 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     return res.entries;
   }
 
-  async getAuditPage(options?: { limit?: number; cursor?: string }): Promise<{
-    entries: AuditEntry[];
-    totalCount: number;
-    nextCursor: string | null;
-    hasMore: boolean;
-  }> {
+  async getAuditPage(
+    options?: { limit?: number; cursor?: string },
+    signal?: AbortSignal
+  ): Promise<AuditPageResponse> {
     const params = new URLSearchParams();
     if (options?.limit !== undefined) params.set("limit", String(options.limit));
     if (options?.cursor) params.set("cursor", options.cursor);
     const qs = params.toString();
-    return this.requestJson(`/v1/audit${qs ? `?${qs}` : ""}`);
+    return this.requestJson<AuditPageResponse>(`/v1/audit${qs ? `?${qs}` : ""}`, { signal });
   }
 
-  async getSelfAuditEntries(options?: { limit?: number; cursor?: string }): Promise<{
-    callerActorId: string;
-    scope: "admin" | "agent";
-    entries: AuditEntry[];
-    totalCount: number;
-    nextCursor: string | null;
-    hasMore: boolean;
-  }> {
+  async getSelfAuditEntries(options?: { limit?: number; cursor?: string }): Promise<
+    AuditPageResponse & {
+      callerActorId: string;
+      scope: "admin" | "agent";
+    }
+  > {
     const params = new URLSearchParams();
     if (options?.limit !== undefined) params.set("limit", String(options.limit));
     if (options?.cursor) params.set("cursor", options.cursor);
@@ -427,23 +417,67 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     });
   }
 
-  getMcpSetup(): Promise<{
-    mcpEntryPath: string;
-    vaultFilePath: string;
-    configJson: string;
-  }> {
+  getMcpSetup(): Promise<McpSetupView> {
     return this.requestJson("/v1/setup/mcp");
   }
 
-  getDaemonBackendStatus(): Promise<{
-    status: VaultBackendStatus;
+  listProfiles(signal?: AbortSignal): Promise<ProfilesSnapshotResponse> {
+    return this.requestJson("/v1/profiles", { signal });
+  }
+
+  setDefaultProfile(profileId: string): Promise<{ defaultProfileId: string }> {
+    return this.requestJson("/v1/profiles/default", {
+      method: "POST",
+      body: JSON.stringify({ profileId }),
+    });
+  }
+
+  migrateCredentialProfile(credentialId: string, targetProfileId: string): Promise<{
+    credentialId: string;
+    previousProfileId: string;
+    targetProfileId: string;
+    migratedAtMs: number;
+  }> {
+    return this.requestJson(`/v1/credentials/${encodeURIComponent(credentialId)}/migrate`, {
+      method: "POST",
+      body: JSON.stringify({ targetProfileId }),
+    });
+  }
+
+  async listTokens(signal?: AbortSignal): Promise<RedactedTokenSessionView[]> {
+    const res = await this.requestJson<{ sessions: RedactedTokenSessionView[] }>("/v1/tokens", {
+      signal,
+    });
+    return res.sessions;
+  }
+
+  issueToken(params: {
+    scope: TokenScope;
+    label?: string;
+    ttlMs?: number;
+  }): Promise<{ token: string; session: RedactedTokenSessionView }> {
+    return this.requestJson("/v1/tokens", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  }
+
+  revokeToken(sessionId: string): Promise<{ session: RedactedTokenSessionView }> {
+    return this.requestJson(`/v1/tokens/${encodeURIComponent(sessionId)}/revoke`, {
+      method: "POST",
+      body: "{}",
+    });
+  }
+
+  getDaemonBackendStatus(signal?: AbortSignal): Promise<{
+    status: AuthorityStatusView;
     lastT3nProbeState: T3nConnectionState | null;
   }> {
-    return this.requestJson("/v1/backend/status");
+    return this.requestJson("/v1/backend/status", { signal });
   }
 
   switchDaemonToLocal(): Promise<{
-    status: VaultBackendStatus;
+    status: AuthorityStatusView;
     lastT3nProbeState: T3nConnectionState | null;
   }> {
     return this.requestJson("/v1/backend/local", {
@@ -455,7 +489,7 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
   probeDaemonT3n(
     env: T3nEnvironment,
     customUrl?: string
-  ): Promise<{ t3nState: T3nConnectionState; status: VaultBackendStatus }> {
+  ): Promise<{ t3nState: T3nConnectionState; status: AuthorityStatusView }> {
     return this.requestJson("/v1/backend/t3/probe", {
       method: "POST",
       body: JSON.stringify({ env, customUrl }),
@@ -467,7 +501,7 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     ethPrivateKey: string;
     customUrl?: string;
     orgDid?: string;
-  }): Promise<{ t3nState: T3nConnectionState; status: VaultBackendStatus }> {
+  }): Promise<{ t3nState: T3nConnectionState; status: AuthorityStatusView }> {
     return this.requestJson("/v1/backend/t3/connect-eth", {
       method: "POST",
       body: JSON.stringify(params),
@@ -478,7 +512,7 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     env: T3nEnvironment;
     apiKey: string;
     customUrl?: string;
-  }): Promise<{ t3nState: T3nConnectionState; status: VaultBackendStatus }> {
+  }): Promise<{ t3nState: T3nConnectionState; status: AuthorityStatusView }> {
     return this.requestJson("/v1/backend/t3/connect-apikey", {
       method: "POST",
       body: JSON.stringify(params),

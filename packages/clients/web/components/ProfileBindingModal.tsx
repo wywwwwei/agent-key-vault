@@ -1,0 +1,677 @@
+import React, { useCallback, useId, useState } from "react";
+import {
+  ArrowRightLeft,
+  CheckCircle2,
+  Cloud,
+  HardDrive,
+  KeyRound,
+  LogOut,
+  Plus,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import type {
+  AuthorityStatusView,
+  ProfileStateView,
+  RedactedSecretView,
+  RedactedTokenSessionView,
+  T3nEnvironment,
+} from "@agent-key-vault/client-vaultd-api";
+import { Dialog } from "./Dialog";
+
+interface ProfileBindingModalProps {
+  open: boolean;
+  onClose: () => void;
+  status: AuthorityStatusView;
+  connected: boolean;
+  hasLoopbackToken: boolean;
+  profiles: ProfileStateView[];
+  defaultProfileId: string;
+  secrets: RedactedSecretView[];
+  tokens: RedactedTokenSessionView[];
+  onSetDefaultProfile: (profileId: string) => Promise<void>;
+  onMigrateCredential: (credentialId: string, targetProfileId: string) => Promise<void>;
+  onIssueToken: (params: {
+    scope: "admin" | "agent";
+    label?: string;
+    ttlMs?: number;
+  }) => Promise<{ token: string; session: RedactedTokenSessionView }>;
+  onRevokeToken: (sessionId: string) => Promise<void>;
+  onProbeT3n: (env: T3nEnvironment, customUrl?: string) => Promise<void>;
+  onConnectEth: (params: {
+    env: T3nEnvironment;
+    ethPrivateKey: string;
+    customUrl?: string;
+    orgDid?: string;
+  }) => Promise<void>;
+  onConnectApiKey: (params: {
+    env: T3nEnvironment;
+    apiKey: string;
+    customUrl?: string;
+  }) => Promise<void>;
+  onReconnectLocal: () => Promise<void>;
+  onConnectDaemon: (params: { baseUrl: string; token: string; label?: string }) => Promise<void>;
+  onDisconnectDaemon: () => void;
+}
+
+type ModalSection = "profiles" | "migration" | "t3" | "tokens" | "authority";
+
+export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
+  open,
+  onClose,
+  status,
+  connected,
+  hasLoopbackToken,
+  profiles,
+  defaultProfileId,
+  secrets,
+  tokens,
+  onSetDefaultProfile,
+  onMigrateCredential,
+  onIssueToken,
+  onRevokeToken,
+  onProbeT3n,
+  onConnectEth,
+  onConnectApiKey,
+  onReconnectLocal,
+  onConnectDaemon,
+  onDisconnectDaemon,
+}) => {
+  const formId = useId();
+  const [section, setSection] = useState<ModalSection>("profiles");
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  // Per-credential migration state
+  const [migCredId, setMigCredId] = useState("");
+  const [migTargetProfile, setMigTargetProfile] = useState("remote-storage");
+
+  // T3 sensitive state (always cleared on close/Esc/submit)
+  const [env, setEnv] = useState<T3nEnvironment>(status.t3nState.environment || "testnet");
+  const [customUrl, setCustomUrl] = useState("");
+  const [ethKey, setEthKey] = useState("");
+  const [orgDid, setOrgDid] = useState("");
+  const [apiKey, setApiKey] = useState("");
+
+  // Scoped agent token issuance state (secret cleared on close)
+  const [tokenLabel, setTokenLabel] = useState("claude-desktop");
+  const [issuedSecretToken, setIssuedSecretToken] = useState<string | null>(null);
+
+  // Authority switch state
+  const [daemonUrl, setDaemonUrl] = useState("");
+  const [daemonToken, setDaemonToken] = useState("");
+  const [daemonLabel, setDaemonLabel] = useState("Remote vaultd");
+
+  const resetSensitiveState = useCallback(() => {
+    setEthKey("");
+    setApiKey("");
+    setDaemonToken("");
+    setIssuedSecretToken(null);
+    setFeedback(null);
+    setBusy(false);
+  }, []);
+
+  const runAction = async (fn: () => Promise<void>, successMessage: string) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await fn();
+      setFeedback({ ok: true, msg: successMessage });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        msg: err instanceof Error ? err.message : "Operation failed.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const renderT3Badge = (attested: boolean, t3Connected: boolean) => {
+    if (t3Connected && attested) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 text-xs font-medium">
+          <ShieldCheck className="w-3.5 h-3.5" />
+          Terminal 3 TEE Verified
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-medium">
+        <ShieldAlert className="w-3.5 h-3.5" />
+        Terminal 3 Provider (Attestation not verified · Fail Closed)
+      </span>
+    );
+  };
+
+  const effectiveMigCredId = migCredId || secrets[0]?.id || "";
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      preventClose={busy}
+      onResetSensitiveState={resetSensitiveState}
+      maxWidthClass="max-w-2xl"
+      title="Profiles, Placement Bindings &amp; Authority Providers"
+      icon={<Server className="w-4 h-4 text-emerald-400 shrink-0" />}
+    >
+      <div className="space-y-4">
+        <div
+          role="tablist"
+          aria-label="Provider center sections"
+          className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-3"
+        >
+          {(
+            [
+              { id: "profiles", label: "Profiles" },
+              { id: "migration", label: "Credential Migration" },
+              { id: "t3", label: "Terminal 3 Auth" },
+              { id: "tokens", label: "Session Tokens" },
+              { id: "authority", label: "Authority Host" },
+            ] as Array<{ id: ModalSection; label: string }>
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={section === tab.id}
+              onClick={() => {
+                setFeedback(null);
+                setSection(tab.id);
+              }}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                section === tab.id
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                  : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {section === "profiles" && (
+          <div className="space-y-3">
+            <div className="rounded-lg bg-slate-950/90 border border-slate-800 p-3 text-xs text-slate-300 leading-relaxed">
+              <strong className="text-emerald-300">Placement Rule:</strong> Choosing a Default Profile applies{" "}
+              <strong>only to newly created credentials</strong>. Existing credentials stay bound to their current Profile until explicitly migrated.
+            </div>
+
+            <div className="space-y-2.5">
+              {profiles.map((p) => {
+                const isT3 = p.manifest.profileId === "t3-cloud" || p.manifest.kind === "t3";
+                const isDefault = p.manifest.profileId === defaultProfileId || p.isDefault;
+                return (
+                  <div
+                    key={p.manifest.profileId}
+                    className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {isT3 ? (
+                          <Cloud className="w-4 h-4 text-amber-400" />
+                        ) : (
+                          <HardDrive className="w-4 h-4 text-emerald-400" />
+                        )}
+                        <span className="font-semibold text-sm text-slate-100">
+                          {p.manifest.displayName}
+                        </span>
+                        <code className="text-xs font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800">
+                          {p.manifest.profileId}
+                        </code>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-xs font-mono px-2 py-0.5 rounded border ${
+                            p.health.ready
+                              ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                              : "bg-slate-900 border-slate-700 text-slate-400"
+                          }`}
+                        >
+                          {p.health.lifecycleState}
+                        </span>
+
+                        {isDefault ? (
+                          <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-medium">
+                            Default for New Secrets
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                () => onSetDefaultProfile(p.manifest.profileId),
+                                `Default profile for new credentials set to "${p.manifest.profileId}". Existing credentials unchanged.`
+                              )
+                            }
+                            className="min-h-[34px] text-xs px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 hover:border-emerald-500/40"
+                          >
+                            Set Default
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isT3 && <div>{renderT3Badge(p.health.attested, p.health.ready)}</div>}
+                    {p.health.reason && (
+                      <div className="text-xs text-slate-400">{p.health.reason}</div>
+                    )}
+                  </div>
+                );
+              })}
+              {profiles.length === 0 && (
+                <div className="text-xs text-slate-400 py-4 text-center">
+                  No profile descriptors loaded from Authority yet.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {section === "migration" && (
+          <div className="space-y-3">
+            <p className="text-xs text-slate-400">
+              Migrate an individual credential&apos;s encrypted material and placement binding across Profiles. Target readiness and attestation are verified before switching; failures roll back automatically.
+            </p>
+            {secrets.length === 0 ? (
+              <div className="rounded-lg bg-slate-950 border border-slate-800 p-4 text-xs text-slate-400">
+                Add at least one credential in the Vault before migrating placement bindings.
+              </div>
+            ) : (
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor={`${formId}-mig-cred`} className="block text-xs text-slate-400 mb-1">
+                      Credential
+                    </label>
+                    <select
+                      id={`${formId}-mig-cred`}
+                      value={effectiveMigCredId}
+                      onChange={(e) => setMigCredId(e.target.value)}
+                      className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-2.5 text-xs text-slate-100"
+                    >
+                      {secrets.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.credentialBinding?.profileId || "local-vault"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor={`${formId}-mig-prof`} className="block text-xs text-slate-400 mb-1">
+                      Target Profile
+                    </label>
+                    <select
+                      id={`${formId}-mig-prof`}
+                      value={migTargetProfile}
+                      onChange={(e) => setMigTargetProfile(e.target.value)}
+                      className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-2.5 text-xs text-slate-100"
+                    >
+                      {profiles.map((p) => (
+                        <option key={p.manifest.profileId} value={p.manifest.profileId}>
+                          {p.manifest.profileId} ({p.health.lifecycleState})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy || !effectiveMigCredId}
+                  onClick={() =>
+                    void runAction(
+                      () => onMigrateCredential(effectiveMigCredId, migTargetProfile),
+                      `Migrated credential placement binding to "${migTargetProfile}".`
+                    )
+                  }
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  Migrate Binding &amp; Material
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {section === "t3" && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-300 font-medium">Terminal 3 TEE Provider State</span>
+              {renderT3Badge(status.hardwareTeeAttested, status.t3nState.connected)}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label htmlFor={`${formId}-t3-env`} className="block text-xs text-slate-400 mb-1">
+                  T3N Environment
+                </label>
+                <select
+                  id={`${formId}-t3-env`}
+                  value={env}
+                  onChange={(e) => setEnv(e.target.value as T3nEnvironment)}
+                  className="w-full min-h-[40px] rounded-lg bg-slate-950 border border-slate-800 px-2.5 text-xs text-slate-100"
+                >
+                  <option value="testnet">testnet</option>
+                  <option value="sandbox">sandbox</option>
+                  <option value="production">production</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor={`${formId}-t3-url`} className="block text-xs text-slate-400 mb-1">
+                  Custom T3N URL (optional)
+                </label>
+                <input
+                  id={`${formId}-t3-url`}
+                  type="text"
+                  value={customUrl}
+                  onChange={(e) => setCustomUrl(e.target.value)}
+                  placeholder="https://t3n-testnet.terminal3.io"
+                  className="w-full min-h-[40px] rounded-lg bg-slate-950 border border-slate-800 px-2.5 text-xs font-mono text-slate-100"
+                />
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(
+                    () => onProbeT3n(env, customUrl.trim() || undefined),
+                    `Probed T3N endpoint (${env}) without changing default Local profile.`
+                  )
+                }
+                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                Probe Endpoint
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAction(async () => {
+                  await onConnectApiKey({
+                    env,
+                    apiKey,
+                    customUrl: customUrl.trim() || undefined,
+                  });
+                  setApiKey("");
+                }, "Connected T3N Org API Key session.");
+              }}
+              className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2"
+            >
+              <label htmlFor={`${formId}-t3-apikey`} className="block text-xs text-slate-300 font-medium">
+                Connect with T3N API Key (cleared on submit/close)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id={`${formId}-t3-apikey`}
+                  type="password"
+                  autoComplete="off"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="t3n_api_..."
+                  className="flex-1 min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !apiKey.trim()}
+                  className="min-h-[40px] px-3 rounded-lg bg-sky-500/20 border border-sky-500/40 text-xs text-sky-200 disabled:opacity-50"
+                >
+                  Connect Key
+                </button>
+              </div>
+            </form>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAction(async () => {
+                  await onConnectEth({
+                    env,
+                    ethPrivateKey: ethKey,
+                    customUrl: customUrl.trim() || undefined,
+                    orgDid: orgDid.trim() || undefined,
+                  });
+                  setEthKey("");
+                }, "Authenticated T3N DID session.");
+              }}
+              className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2"
+            >
+              <span className="block text-xs text-slate-300 font-medium">
+                Connect with ETH Signing Key &amp; Org DID (cleared on submit/close)
+              </span>
+              <input
+                type="password"
+                autoComplete="off"
+                aria-label="ETH Private Key"
+                value={ethKey}
+                onChange={(e) => setEthKey(e.target.value)}
+                placeholder="0x... (never stored in browser)"
+                className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
+              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  aria-label="Org DID"
+                  value={orgDid}
+                  onChange={(e) => setOrgDid(e.target.value)}
+                  placeholder="did:key:... (optional)"
+                  className="flex-1 min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !ethKey.trim()}
+                  className="min-h-[40px] px-3 rounded-lg bg-sky-500/20 border border-sky-500/40 text-xs text-sky-200 disabled:opacity-50"
+                >
+                  Connect DID
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {section === "tokens" && (
+          <div className="space-y-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAction(async () => {
+                  const res = await onIssueToken({
+                    scope: "agent",
+                    label: tokenLabel.trim() || "agent-client",
+                    ttlMs: 24 * 60 * 60_000,
+                  });
+                  setIssuedSecretToken(res.token);
+                }, "Issued scoped Agent Bearer token (24h TTL). Copy now—shown once.");
+              }}
+              className="flex flex-wrap sm:flex-nowrap gap-2"
+            >
+              <input
+                type="text"
+                aria-label="Agent token label"
+                value={tokenLabel}
+                onChange={(e) => setTokenLabel(e.target.value)}
+                placeholder="Agent label (e.g. cursor, claude)"
+                className="flex-1 min-h-[40px] rounded-lg bg-slate-950 border border-slate-800 px-3 text-xs text-slate-100"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Issue Agent Token
+              </button>
+            </form>
+
+            {issuedSecretToken && (
+              <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 p-3 text-xs space-y-1">
+                <div className="font-semibold text-emerald-300">New Agent Token (copy now; cleared on close):</div>
+                <code className="block font-mono text-slate-100 break-all select-all">
+                  {issuedSecretToken}
+                </code>
+              </div>
+            )}
+
+            <div className="space-y-1.5 max-h-52 overflow-y-auto">
+              {tokens.map((tok) => (
+                <div
+                  key={tok.sessionId}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="w-3.5 h-3.5 text-slate-400" />
+                      <span className="font-medium text-slate-200">{tok.label}</span>
+                      <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-900 text-sky-300 border border-slate-800">
+                        {tok.scope}
+                      </span>
+                      {tok.revokedAtMs && (
+                        <span className="text-[11px] text-rose-400">Revoked</span>
+                      )}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 truncate">
+                      {tok.sessionId}
+                    </div>
+                  </div>
+                  {!tok.revokedAtMs && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(
+                          () => onRevokeToken(tok.sessionId),
+                          `Revoked token session "${tok.label}".`
+                        )
+                      }
+                      aria-label={`Revoke token ${tok.label}`}
+                      className="min-h-[36px] px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-rose-300 hover:border-rose-500/40 inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {section === "authority" && (
+          <div className="space-y-3">
+            <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs space-y-1.5">
+              <div className="font-medium text-slate-200">Current Control Plane Connection</div>
+              <div className="text-slate-400">{status.subtitle}</div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {hasLoopbackToken && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void runAction(onReconnectLocal, "Connected to local loopback vaultd.")
+                    }
+                    className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs"
+                  >
+                    Reconnect Local Loopback
+                  </button>
+                )}
+                {connected && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetSensitiveState();
+                      onDisconnectDaemon();
+                      onClose();
+                    }}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-rose-300 text-xs"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Disconnect UI Session
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAction(async () => {
+                  await onConnectDaemon({
+                    baseUrl: daemonUrl.trim(),
+                    token: daemonToken.trim(),
+                    label: daemonLabel.trim() || undefined,
+                  });
+                  setDaemonToken("");
+                }, "Switched UI connection to specified vaultd Authority.");
+              }}
+              className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2.5"
+            >
+              <div className="text-xs font-medium text-slate-200">
+                Switch Authority Endpoint (tokens held in memory only; never saved to storage)
+              </div>
+              <input
+                type="text"
+                aria-label="Authority URL"
+                value={daemonUrl}
+                onChange={(e) => setDaemonUrl(e.target.value)}
+                placeholder="https://vaultd.example.com or http://127.0.0.1:8787"
+                className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  autoComplete="off"
+                  aria-label="Admin Bearer Token"
+                  value={daemonToken}
+                  onChange={(e) => setDaemonToken(e.target.value)}
+                  placeholder="Admin Bearer token"
+                  className="min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
+                />
+                <input
+                  type="text"
+                  aria-label="Endpoint label"
+                  value={daemonLabel}
+                  onChange={(e) => setDaemonLabel(e.target.value)}
+                  placeholder="Label"
+                  className="min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !daemonUrl.trim() || !daemonToken.trim()}
+                className="min-h-[40px] px-4 py-1.5 rounded-lg bg-violet-500/20 border border-violet-500/40 text-xs text-violet-200 disabled:opacity-50"
+              >
+                Connect to Authority
+              </button>
+            </form>
+          </div>
+        )}
+
+        {feedback && (
+          <div
+            className={`rounded-lg px-3 py-2 border flex items-start gap-2 text-xs ${
+              feedback.ok
+                ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-200"
+                : "bg-rose-500/10 border-rose-500/40 text-rose-200"
+            }`}
+          >
+            {feedback.ok ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            ) : (
+              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            )}
+            <span>{feedback.msg}</span>
+          </div>
+        )}
+      </div>
+    </Dialog>
+  );
+};

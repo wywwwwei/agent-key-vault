@@ -1,0 +1,36 @@
+export type UiLocale = "en" | "zh";
+
+export const UI_MESSAGES = {
+  en: {
+    appName: "Agent Key Vault",
+    badge: "CONTROL PLANE",
+    subtitle: "Placeholder-Based AI Credential Vault · Domain & Method Guardrails · Hash-Chained Audit Log",
+    tabCredentials: "Credentials & Domain Policies",
+    tabAudit: "Access & Denial Audit Log",
+    btnProviders: "Profiles & Providers",
+    btnMcp: "MCP Setup",
+    btnKeys: "Keys",
+    btnLock: "Lock",
+    btnLocking: "Locking...",
+    blockedBadge: "blocked",
+    langToggle: "中文",
+    utcLabel: "UTC",
+    localTimeLabel: "Local Time",
+  },
+  zh: {
+    appName: "Agent Key Vault",
+    badge: "控制平面",
+    subtitle: "基于占位符的 AI 凭据保险库 · 域名与方法防火墙 · 哈希链审计日志",
+    tabCredentials: "凭据与域名策略",
+    tabAudit: "访问与拦截审计日志",
+    btnProviders: "Profile 与运行后端",
+    btnMcp: "MCP 接入",
+    btnKeys: "密钥与锁定",
+    btnLock: "立即锁定",
+    btnLocking: "锁定中...",
+    blockedBadge: "已拦截",
+    langToggle: "EN",
+    utcLabel: "UTC 时间",
+    localTimeLabel: "本地时间",
+  },
+} as const;

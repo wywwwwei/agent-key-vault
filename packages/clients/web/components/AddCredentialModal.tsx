@@ -1,8 +1,12 @@
 import React, { useCallback, useId, useState } from "react";
 import { Eye, EyeOff, Lock, Shield } from "lucide-react";
-import type { AddSecretInput } from "../../../vaultd/src/application/enclaveVault";
-import { defaultPolicyForService, slugifyPlaceholder } from "../../../vaultd/src/domain/policyEngine";
-import { CredentialPolicy, ServiceKind } from "../../../vaultd/src/domain/types";
+import {
+  defaultPolicyForService,
+  slugifyPlaceholder,
+  type AddSecretInput,
+  type CredentialPolicy,
+  type ServiceKind,
+} from "@agent-key-vault/client-vaultd-api";
 import { Dialog } from "./Dialog";
 
 interface AddCredentialModalProps {

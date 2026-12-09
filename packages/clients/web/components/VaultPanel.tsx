@@ -12,8 +12,11 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import type { RedactedSecretView } from "../../../vaultd/src/application/enclaveVault";
-import { CredentialPolicy, ServiceKind } from "../../../vaultd/src/domain/types";
+import type {
+  CredentialPolicy,
+  RedactedSecretView,
+  ServiceKind,
+} from "@agent-key-vault/client-vaultd-api";
 import { DeleteCredentialDialog } from "./DeleteCredentialDialog";
 
 interface VaultPanelProps {
@@ -22,6 +25,8 @@ interface VaultPanelProps {
   onUpdatePolicy: (credentialId: string, policy: CredentialPolicy) => Promise<void>;
   onDeleteSecret: (credentialId: string) => Promise<void>;
   onTestSecret: (secret: RedactedSecretView) => void;
+  onOpenProfiles?: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 const SERVICE_BADGE: Record<ServiceKind, { label: string; color: string }> = {
@@ -53,6 +58,8 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
   onUpdatePolicy,
   onDeleteSecret,
   onTestSecret,
+  onOpenProfiles,
+  onNotify,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -66,9 +73,10 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
     try {
       await navigator.clipboard.writeText(placeholder);
       setCopiedId(id);
+      onNotify?.(`Copied placeholder ${placeholder}`);
       setTimeout(() => setCopiedId(null), 1500);
     } catch {
-      // Clipboard access may be restricted
+      onNotify?.("Clipboard permission blocked by browser.");
     }
   };
 
@@ -207,9 +215,15 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
                         )}
                       </button>
 
-                      <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-sky-300">
-                        {secret.credentialBinding?.profileId || "local-vault"}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={onOpenProfiles}
+                        className="text-xs font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-sky-300 hover:border-sky-500/40"
+                        title="Manage credential placement profile binding"
+                      >
+                        {secret.credentialBinding?.profileId || "local-vault"} · rev{" "}
+                        {secret.credentialBinding?.bindingRevision ?? 1}
+                      </button>
 
                       {secret.syncedToT3n && (
                         <span className="text-[11px] px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/25">

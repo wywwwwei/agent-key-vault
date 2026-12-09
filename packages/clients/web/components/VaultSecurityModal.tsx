@@ -1,6 +1,9 @@
 import React, { useCallback, useId, useState } from "react";
 import { AlertTriangle, CheckCircle2, KeyRound, RefreshCw, ShieldAlert, Timer } from "lucide-react";
-import { VaultLockStatus } from "../../../vaultd/src/domain/types";
+import {
+  MIN_MASTER_PASSWORD_LENGTH,
+  type VaultLockStatus,
+} from "@agent-key-vault/client-vaultd-api";
 import { Dialog } from "./Dialog";
 
 interface VaultSecurityModalProps {
@@ -11,8 +14,6 @@ interface VaultSecurityModalProps {
   onChangePassword: (oldPassword: string, newPassword: string) => Promise<void>;
   onRotateDek: (password?: string) => Promise<void>;
 }
-
-const MIN_MASTER_PASSWORD_LENGTH = 12;
 
 const IDLE_PRESETS = [
   { label: "1 min", ms: 60_000 },
