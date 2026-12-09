@@ -10,8 +10,8 @@ import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/ke
 import { clearRateLimitWindow, PersistentRateLimitStore } from "../packages/vaultd/src/domain/policyEngine";
 import {
   probeRemoteIsolatedProxy,
-  RemoteIsolatedProxyBackend,
-} from "../packages/clients/shared/remoteProxyBackend";
+  VaultdClientTransport as RemoteIsolatedProxyBackend,
+} from "../packages/clients/shared/vaultdClientTransport";
 import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
 import { VaultCorruptedError } from "../packages/vaultd/src/domain/types";
 import { T3CloudEnclaveBackend, VaultBackendRegistry } from "../packages/vaultd/src/profiles/vaultBackend";
@@ -329,15 +329,15 @@ describe("Target Architecture & P0-R1..R5 Security Guarantees", () => {
       const travRes = await fetch(`http://127.0.0.1:${p1}/../package.json`);
       expect(travRes.status).toBe(401);
 
-      // Daemon backend status & local switch endpoints
+      // Daemon authority status & authoritative profiles list (no global active backend switching)
       const adminBackend = new RemoteIsolatedProxyBackend({
         baseUrl: `http://127.0.0.1:${p1}`,
         token: "adm_loopback_secret",
       });
       const bStatus = await adminBackend.getDaemonBackendStatus();
       expect(bStatus.status.kind).toBe("local-vault");
-      const switched = await adminBackend.switchDaemonToLocal();
-      expect(switched.status.kind).toBe("local-vault");
+      const profilesSnap = await adminBackend.listProfiles();
+      expect(profilesSnap.defaultProfileId).toBe("local-vault");
 
       // AR-P0-02: lockVaultConfirmed returns authoritative locked status
       const lockedState = await adminBackend.lockVaultConfirmed();

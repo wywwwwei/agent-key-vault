@@ -1,5 +1,7 @@
 import {
+  assertSecureRemoteProxyUrl,
   ClientVaultError,
+  isLoopbackHostname,
   type AddSecretInput,
   type AuditEntry,
   type AuditPageResponse,
@@ -17,45 +19,27 @@ import {
   type T3nConnectionState,
   type T3nEnvironment,
   type TokenScope,
+  type VaultdClientPort,
   type VaultInitOptions,
   type VaultLockStatus,
 } from "@agent-key-vault/client-vaultd-api";
 
-export interface RemoteProxyConnectParams {
+export { assertSecureRemoteProxyUrl, isLoopbackHostname };
+
+export interface VaultdConnectParams {
   baseUrl: string;
   token: string;
   label?: string;
 }
 
-export function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  return lower === "127.0.0.1" || lower === "::1" || lower === "localhost";
-}
-
-export function assertSecureRemoteProxyUrl(rawUrl: string): string {
-  const normalizedUrl = rawUrl.trim().replace(/\/+$/, "");
-  const parsed = new URL(normalizedUrl);
-  if (parsed.protocol === "https:") {
-    return normalizedUrl;
-  }
-  if (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)) {
-    return normalizedUrl;
-  }
-  throw new Error(
-    `Insecure http:// remote proxy URL "${normalizedUrl}" rejected for non-loopback host. Use https:// (TLS) for LAN/cloud deployments.`
-  );
-}
-
 export async function probeRemoteIsolatedProxy(
-  params: RemoteProxyConnectParams
+  params: VaultdConnectParams
 ): Promise<RemoteProxyConnectionState> {
   const rawNormalized = params.baseUrl.trim().replace(/\/+$/, "");
   try {
     const normalizedUrl = assertSecureRemoteProxyUrl(rawNormalized);
     const res = await fetch(`${normalizedUrl}/v1/health`, {
-      headers: {
-        Authorization: `Bearer ${params.token.trim()}`,
-      },
+      headers: { Authorization: `Bearer ${params.token.trim()}` },
     });
     const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -84,12 +68,12 @@ export async function probeRemoteIsolatedProxy(
       baseUrl: rawNormalized,
       label: params.label,
       lastCheckedMs: Date.now(),
-      error: err instanceof Error ? err.message : "Failed to reach Remote Isolated Proxy",
+      error: err instanceof Error ? err.message : "Failed to reach vaultd Authority",
     };
   }
 }
 
-export interface RemoteProxyTestResult {
+export interface VaultdHealthTestResult {
   ok: boolean;
   baseUrl: string;
   role?: "admin" | "agent";
@@ -100,13 +84,12 @@ export interface RemoteProxyTestResult {
 }
 
 export async function testRemoteIsolatedProxy(
-  params: RemoteProxyConnectParams
-): Promise<RemoteProxyTestResult> {
+  params: VaultdConnectParams
+): Promise<VaultdHealthTestResult> {
   const rawNormalized = params.baseUrl.trim().replace(/\/+$/, "");
   try {
     const normalizedUrl = assertSecureRemoteProxyUrl(rawNormalized);
     const headers = { Authorization: `Bearer ${params.token.trim()}` };
-
     const healthRes = await fetch(`${normalizedUrl}/v1/health`, { headers });
     const healthJson = (await healthRes.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -153,22 +136,22 @@ export async function testRemoteIsolatedProxy(
     return {
       ok: false,
       baseUrl: rawNormalized,
-      error: err instanceof Error ? err.message : "Failed to test Remote Isolated Proxy",
+      error: err instanceof Error ? err.message : "Failed to test vaultd Authority",
     };
   }
 }
 
 /**
- * Pure contract-driven client transport talking to authoritative `vaultd` HTTP endpoints.
- * Imports strictly from `@agent-key-vault/client-vaultd-api`.
+ * Pure Contract-driven Transport client implementing `VaultdClientPort`.
+ * Holds zero local Vault/DEK state and never silently falls back across endpoints.
  */
-export class RemoteIsolatedProxyBackend {
+export class VaultdClientTransport implements VaultdClientPort {
   readonly kind = "remote-proxy" as const;
   readonly baseUrl: string;
   private readonly token: string;
   private state: RemoteProxyConnectionState;
 
-  constructor(params: RemoteProxyConnectParams, initialState?: RemoteProxyConnectionState) {
+  constructor(params: VaultdConnectParams, initialState?: RemoteProxyConnectionState) {
     this.baseUrl = assertSecureRemoteProxyUrl(params.baseUrl);
     this.token = params.token.trim();
     this.state = initialState ?? {
@@ -190,8 +173,8 @@ export class RemoteIsolatedProxyBackend {
     });
     const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
-      const msg = typeof payload.error === "string" ? payload.error : `Remote proxy HTTP ${res.status}`;
-      const code = typeof payload.code === "string" ? payload.code : "REMOTE_PROXY_ERROR";
+      const msg = typeof payload.error === "string" ? payload.error : `vaultd HTTP ${res.status}`;
+      const code = typeof payload.code === "string" ? payload.code : "VAULTD_REQUEST_ERROR";
       throw new ClientVaultError(code, msg);
     }
     return payload as T;
@@ -224,7 +207,7 @@ export class RemoteIsolatedProxyBackend {
     };
   }
 
-  async exchangeUiSession(label = "web-control-plane"): Promise<{
+  exchangeUiSession(label = "web-control-plane"): Promise<{
     token: string;
     session: RedactedTokenSessionView;
   }> {
@@ -376,7 +359,7 @@ export class RemoteIsolatedProxyBackend {
     return res.entries;
   }
 
-  async getAuditPage(
+  getAuditPage(
     options?: { limit?: number; cursor?: string },
     signal?: AbortSignal
   ): Promise<AuditPageResponse> {
@@ -387,10 +370,10 @@ export class RemoteIsolatedProxyBackend {
     return this.requestJson<AuditPageResponse>(`/v1/audit${qs ? `?${qs}` : ""}`, { signal });
   }
 
-  async getSelfAuditEntries(options?: { limit?: number; cursor?: string }): Promise<
+  getSelfAuditEntries(options?: { limit?: number; cursor?: string }): Promise<
     AuditPageResponse & {
       callerActorId: string;
-      scope: "admin" | "agent";
+      scope: TokenScope;
     }
   > {
     const params = new URLSearchParams();
@@ -474,16 +457,6 @@ export class RemoteIsolatedProxyBackend {
     lastT3nProbeState: T3nConnectionState | null;
   }> {
     return this.requestJson("/v1/backend/status", { signal });
-  }
-
-  switchDaemonToLocal(): Promise<{
-    status: AuthorityStatusView;
-    lastT3nProbeState: T3nConnectionState | null;
-  }> {
-    return this.requestJson("/v1/backend/local", {
-      method: "POST",
-      body: "{}",
-    });
   }
 
   probeDaemonT3n(

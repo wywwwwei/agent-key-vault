@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as http from "node:http";
-import { RemoteIsolatedProxyBackend } from "../packages/clients/shared/remoteProxyBackend";
+import { VaultdClientTransport as RemoteIsolatedProxyBackend } from "../packages/clients/shared/vaultdClientTransport";
 import { handleMcpMessage } from "../packages/clients/mcp/handler";
 import { createIsolatedDaemonHandler } from "../packages/vaultd/src/api/server";
 import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";

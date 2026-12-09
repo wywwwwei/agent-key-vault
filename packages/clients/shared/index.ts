@@ -1,6 +1,8 @@
 export * from "@agent-key-vault/client-vaultd-api";
 export {
+  assertSecureRemoteProxyUrl,
+  isLoopbackHostname,
   probeRemoteIsolatedProxy,
-  RemoteIsolatedProxyBackend,
   testRemoteIsolatedProxy,
-} from "./remoteProxyBackend";
+  VaultdClientTransport,
+} from "./vaultdClientTransport";

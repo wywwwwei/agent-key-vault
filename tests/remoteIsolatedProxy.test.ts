@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EnclaveVault } from "../packages/vaultd/src/application/enclaveVault";
 import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure/keychainTypes";
 import { clearRateLimitWindow } from "../packages/vaultd/src/domain/policyEngine";
-import { RemoteIsolatedProxyBackend } from "../packages/clients/shared/remoteProxyBackend";
+import { VaultdClientTransport as RemoteIsolatedProxyBackend } from "../packages/clients/shared/vaultdClientTransport";
 import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
 import { VaultBackendRegistry } from "../packages/vaultd/src/profiles/vaultBackend";
 import { createIsolatedDaemonHandler } from "../packages/vaultd/src/api/server";

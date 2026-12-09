@@ -36,12 +36,21 @@ describe("MCP Server JSON-RPC Handler", () => {
   });
 
   it("exposes capabilities without plaintext and enforces policy on vault_http_request", async () => {
+    let seenAuth = "";
+    const secretValue = "sk_live_SuperSecretMcpTest9900";
+    const mockFetch: typeof fetch = async (_url, init) => {
+      seenAuth = (init?.headers as Record<string, string>).Authorization;
+      return new Response(JSON.stringify({ invoices: [1, 2], leak: secretValue }), {
+        status: 200,
+      });
+    };
+
     const backend = new LocalVaultBackend(createMemoryStore(), {
       keychain: new MemoryKeychainProvider(true),
+      pinnedFetch: mockFetch as typeof fetch,
     });
     await backend.initializeVault({ mode: "keychain" });
 
-    const secretValue = "sk_live_SuperSecretMcpTest9900";
     const added = await backend.addSecret({
       name: "Internal Billing API",
       service: "custom",
@@ -61,14 +70,6 @@ describe("MCP Server JSON-RPC Handler", () => {
     expect(capsText).not.toContain(secretValue);
     expect(capsText).toContain("{{vault.internal_billing_api}}");
 
-    let seenAuth = "";
-    const mockFetch: typeof fetch = async (_url, init) => {
-      seenAuth = (init?.headers as Record<string, string>).Authorization;
-      return new Response(JSON.stringify({ invoices: [1, 2], leak: secretValue }), {
-        status: 200,
-      });
-    };
-
     const allowedResp = await handleMcpMessage(
       {
         jsonrpc: "2.0",
@@ -84,8 +85,7 @@ describe("MCP Server JSON-RPC Handler", () => {
           },
         },
       },
-      backend,
-      mockFetch
+      backend
     );
     const allowedPayload = JSON.parse(
       (allowedResp?.result as { content: Array<{ text: string }> }).content[0].text
@@ -109,8 +109,7 @@ describe("MCP Server JSON-RPC Handler", () => {
           },
         },
       },
-      backend,
-      mockFetch
+      backend
     );
     expect((deniedResp?.result as { isError?: boolean }).isError).toBe(true);
 

@@ -54,14 +54,14 @@ for (const file of walkTsFiles(PACKAGES_DIR)) {
       }
     }
 
-    if (rel.startsWith("packages/clients/web/") || rel.startsWith("packages/clients/shared/")) {
+    if (rel.startsWith("packages/clients/")) {
       if (
         spec.includes("vaultd/src/") ||
         spec.includes("packages/vaultd") ||
         spec.includes("@agent-key-vault/vaultd") ||
         spec.includes("@agent-key-vault/profile-")
       ) {
-        violations.push(`${rel}: browser/shared client must strictly use @agent-key-vault/client-vaultd-api ("${spec}")`);
+        violations.push(`${rel}: client must strictly communicate via @agent-key-vault/client-vaultd-api ("${spec}")`);
       }
     }
 

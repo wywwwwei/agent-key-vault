@@ -25,7 +25,7 @@ import {
 import { createNodeKeychainProvider } from "../infrastructure/nodeKeychain";
 import { createNodeDnsResolver, createNodePinnedFetch } from "../infrastructure/nodeNetworkTransport";
 import { PersistentRateLimitStore } from "../domain/policyEngine";
-import { isLoopbackHostname } from "../../../clients/shared/remoteProxyBackend";
+import { isLoopbackHostname } from "@agent-key-vault/client-vaultd-api";
 import { ActorContext, CredentialPolicy, HttpMethod, T3nEnvironment, VaultError } from "../domain/types";
 import { RedactedTokenSession, TokenSessionManager } from "../domain/tokenSessions";
 import { ProfileRouter } from "../profiles/profileRouter";

@@ -1,5 +1,4 @@
-import { VaultBackend } from "../../vaultd/src/profiles/vaultBackend";
-import { HttpMethod } from "../../vaultd/src/domain/types";
+import type { HttpMethod, McpVaultPort } from "@agent-key-vault/client-vaultd-api";
 
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -56,7 +55,7 @@ export const MCP_TOOLS = [
         },
         actor: {
           type: "string",
-          description: "Caller agent identifier for the audit log (e.g. 'mcp:cursor')",
+          description: "Caller agent metadata for the audit log (e.g. 'mcp:cursor')",
         },
       },
       required: ["credentialId", "method", "url"],
@@ -66,7 +65,7 @@ export const MCP_TOOLS = [
   {
     name: "vault_audit_recent",
     description:
-      "Inspect recent audit log entries and verify the SHA-256 hash chain and ECDSA P-256 signatures.",
+      "Inspect recent caller-scoped audit log entries via /v1/audit/self without exposing other callers' credentials or requests.",
     inputSchema: {
       type: "object",
       properties: {
@@ -89,10 +88,8 @@ function toolTextResult(payload: unknown, isError = false) {
 
 export async function handleMcpMessage(
   msg: JsonRpcRequest,
-  backend: VaultBackend,
-  fetchImpl?: typeof fetch
+  client: McpVaultPort
 ): Promise<JsonRpcResponse | null> {
-  // Notifications have no id and expect no reply
   if (msg.id === undefined) {
     return null;
   }
@@ -133,12 +130,12 @@ export async function handleMcpMessage(
       const args = (params.arguments ?? {}) as Record<string, unknown>;
 
       if (toolName === "vault_list_capabilities") {
-        const capabilities = await backend.getCapabilities();
+        const capabilities = await client.getCapabilities();
         return {
           jsonrpc: "2.0",
           id,
           result: toolTextResult({
-            backend: backend.getStatus(),
+            backend: client.getStatus(),
             credentials: capabilities,
           }),
         };
@@ -155,7 +152,7 @@ export async function handleMcpMessage(
             : undefined;
         const body = typeof args.body === "string" ? args.body : undefined;
 
-        const res = await backend.executeProxy({
+        const res = await client.executeProxy({
           credentialId,
           actor,
           stepTitle: `MCP ${method} ${url}`,
@@ -163,7 +160,6 @@ export async function handleMcpMessage(
           url,
           headers,
           body,
-          fetchImpl,
         });
 
         return {
@@ -173,6 +169,8 @@ export async function handleMcpMessage(
             {
               allowed: res.allowed,
               statusCode: res.statusCode,
+              outcome: res.outcome,
+              sent: res.sent,
               denyReason: res.denyReason,
               body: res.sanitizedBody,
               auditSeq: res.trace.auditSeq,
@@ -185,23 +183,16 @@ export async function handleMcpMessage(
 
       if (toolName === "vault_audit_recent") {
         const limit = typeof args.limit === "number" && args.limit > 0 ? args.limit : 10;
-        const selfReader = backend as VaultBackend & {
-          getSelfAuditEntries?: (opts?: { limit?: number }) => Promise<{
-            callerActorId: string;
-            scope: "admin" | "agent";
-            entries: Awaited<ReturnType<VaultBackend["getAuditEntries"]>>;
-          }>;
-        };
 
-        if (typeof selfReader.getSelfAuditEntries === "function") {
-          const selfAudit = await selfReader.getSelfAuditEntries({ limit });
+        if (typeof client.getSelfAuditEntries === "function") {
+          const selfAudit = await client.getSelfAuditEntries({ limit });
           let verification: unknown = {
             valid: true,
             scope: "caller-self",
             note: "Caller-scoped audit slice (/v1/audit/self); full chain verification is Admin-only.",
           };
           if (selfAudit.scope === "admin") {
-            verification = await backend.verifyAuditChain();
+            verification = await client.verifyAuditChain();
           }
           return {
             jsonrpc: "2.0",
@@ -229,10 +220,11 @@ export async function handleMcpMessage(
           };
         }
 
-        const callerFilter = typeof args.actor === "string" && args.actor.trim() ? args.actor.trim() : undefined;
+        const callerFilter =
+          typeof args.actor === "string" && args.actor.trim() ? args.actor.trim() : undefined;
         const [allEntries, verification] = await Promise.all([
-          backend.getAuditEntries(),
-          backend.verifyAuditChain(),
+          client.getAuditEntries(),
+          client.verifyAuditChain(),
         ]);
         const entries = callerFilter
           ? allEntries.filter((e) => e.actor === callerFilter)

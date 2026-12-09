@@ -13,7 +13,7 @@ import type {
   VaultInitOptions,
   VaultLockStatus,
 } from "@agent-key-vault/client-vaultd-api";
-import { RemoteIsolatedProxyBackend, probeRemoteIsolatedProxy } from "../../shared/remoteProxyBackend";
+import { VaultdClientTransport, probeRemoteIsolatedProxy } from "../../shared/vaultdClientTransport";
 
 function readLoopbackMetaToken(): string | null {
   if (typeof document === "undefined") return null;
@@ -48,8 +48,8 @@ const EMPTY_LOCK_STATUS: VaultLockStatus = {
 };
 
 export function useVaultController() {
-  const [backend, setBackend] = useState<RemoteIsolatedProxyBackend | null>(null);
-  const backendRef = useRef<RemoteIsolatedProxyBackend | null>(null);
+  const [backend, setBackend] = useState<VaultdClientTransport | null>(null);
+  const backendRef = useRef<VaultdClientTransport | null>(null);
   const refreshEpochRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -72,7 +72,7 @@ export function useVaultController() {
   const [bootstrapping, setBootstrapping] = useState(true);
 
   const refreshState = useCallback(
-    async (targetBackend: RemoteIsolatedProxyBackend | null = backendRef.current) => {
+    async (targetBackend: VaultdClientTransport | null = backendRef.current) => {
       if (!targetBackend) {
         setBackendStatus(DISCONNECTED_AUTHORITY_STATUS);
         setLockStatus(EMPTY_LOCK_STATUS);
@@ -183,7 +183,7 @@ export function useVaultController() {
       }
 
       let activeToken = params.token.trim();
-      const rawInstance = new RemoteIsolatedProxyBackend(
+      const rawInstance = new VaultdClientTransport(
         { baseUrl: probe.baseUrl, token: activeToken, label: params.label },
         probe
       );
@@ -200,7 +200,7 @@ export function useVaultController() {
         }
       }
 
-      const instance = new RemoteIsolatedProxyBackend(
+      const instance = new VaultdClientTransport(
         { baseUrl: probe.baseUrl, token: activeToken, label: params.label },
         probe
       );
@@ -270,7 +270,7 @@ export function useVaultController() {
     return () => window.clearInterval(timer);
   }, [backend, refreshState]);
 
-  const requireBackend = useCallback((): RemoteIsolatedProxyBackend => {
+  const requireBackend = useCallback((): VaultdClientTransport => {
     if (!backend) {
       throw new Error("Not connected to a vaultd daemon.");
     }

@@ -10,9 +10,9 @@ import {
 import { assertT3ProviderReady } from "../application/executionProvider";
 import {
   probeRemoteIsolatedProxy,
-  RemoteIsolatedProxyBackend,
-  RemoteProxyConnectParams,
-} from "../../../clients/shared/remoteProxyBackend";
+  VaultdClientTransport as RemoteIsolatedProxyBackend,
+  type VaultdConnectParams as RemoteProxyConnectParams,
+} from "../../../clients/shared/vaultdClientTransport";
 import { KeyValueStore, unifiedStorage } from "../infrastructure/storage";
 import {
   connectT3nWithPrivateKey,

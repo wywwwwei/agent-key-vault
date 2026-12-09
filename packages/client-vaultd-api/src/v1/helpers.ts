@@ -2,6 +2,25 @@ import type { CredentialPolicy, ServiceKind } from "./types";
 
 export const MIN_MASTER_PASSWORD_LENGTH = 12;
 
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return lower === "127.0.0.1" || lower === "::1" || lower === "localhost";
+}
+
+export function assertSecureRemoteProxyUrl(rawUrl: string): string {
+  const normalizedUrl = rawUrl.trim().replace(/\/+$/, "");
+  const parsed = new URL(normalizedUrl);
+  if (parsed.protocol === "https:") {
+    return normalizedUrl;
+  }
+  if (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)) {
+    return normalizedUrl;
+  }
+  throw new Error(
+    `Insecure http:// remote proxy URL "${normalizedUrl}" rejected for non-loopback host. Use https:// (TLS) for LAN/cloud deployments.`
+  );
+}
+
 export function slugifyPlaceholder(name: string, service: ServiceKind): string {
   const clean = name
     .trim()
