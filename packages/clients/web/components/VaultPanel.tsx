@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { RedactedSecretView } from "../../../vaultd/src/application/enclaveVault";
 import { CredentialPolicy, ServiceKind } from "../../../vaultd/src/domain/types";
+import { DeleteCredentialDialog } from "./DeleteCredentialDialog";
 
 interface VaultPanelProps {
   secrets: RedactedSecretView[];
@@ -55,6 +56,8 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [panelError, setPanelError] = useState<string | null>(null);
+  const [deletingSecret, setDeletingSecret] = useState<RedactedSecretView | null>(null);
   const [editingHostsId, setEditingHostsId] = useState<string | null>(null);
   const [hostsDraft, setHostsDraft] = useState("");
   const [prefixesDraft, setPrefixesDraft] = useState("");
@@ -74,6 +77,7 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
     patch: Partial<CredentialPolicy["flags"]>
   ) => {
     setBusyId(secret.id);
+    setPanelError(null);
     try {
       const nextFlags = { ...secret.policy.flags, ...patch };
       if (patch.readOnly === true) {
@@ -85,6 +89,8 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
         ...secret.policy,
         flags: nextFlags,
       });
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : "Failed to update credential policy.");
     } finally {
       setBusyId(null);
     }
@@ -98,6 +104,7 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
 
   const saveEditDomains = async (secret: RedactedSecretView) => {
     setBusyId(secret.id);
+    setPanelError(null);
     try {
       const allowedHosts = hostsDraft
         .split(",")
@@ -113,6 +120,8 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
         allowedPathPrefixes,
       });
       setEditingHostsId(null);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : "Failed to save domain rules.");
     } finally {
       setBusyId(null);
     }
@@ -134,12 +143,18 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
         <button
           type="button"
           onClick={onAddClick}
-          className="inline-flex items-center gap-1.5 text-sm font-semibold px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors shrink-0"
+          className="min-h-[44px] inline-flex items-center gap-1.5 text-sm font-semibold px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors shrink-0"
         >
           <Plus className="w-4 h-4" />
           Add Secret
         </button>
       </div>
+
+      {panelError && (
+        <div className="rounded-lg bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs sm:text-sm text-rose-200">
+          {panelError}
+        </div>
+      )}
 
       {secrets.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center space-y-3">
@@ -192,8 +207,12 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
                         )}
                       </button>
 
+                      <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-sky-300">
+                        {secret.credentialBinding?.profileId || "local-vault"}
+                      </span>
+
                       {secret.syncedToT3n && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/25">
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/25">
                           T3N Synced
                         </span>
                       )}
@@ -203,21 +222,23 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={() => onTestSecret(secret)}
-                      className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors"
-                      title="Simulate a request against this policy"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md bg-slate-950 border border-slate-700 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors"
+                      title="Validate policy rules (Dry-Run)"
                     >
-                      <FlaskConical className="w-3 h-3" />
+                      <FlaskConical className="w-3.5 h-3.5" />
                       Test Rule
                     </button>
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => onDeleteSecret(secret.id)}
-                      className="text-slate-500 hover:text-rose-400 p-1 rounded transition-colors"
+                      aria-label={`Delete credential ${secret.name}`}
+                      onClick={() => setDeletingSecret(secret)}
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-rose-400 p-1.5 rounded-md hover:bg-rose-500/10 transition-colors"
                       title="Revoke and delete credential"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -380,6 +401,12 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
           })}
         </div>
       )}
+
+      <DeleteCredentialDialog
+        secret={deletingSecret}
+        onClose={() => setDeletingSecret(null)}
+        onConfirmDelete={onDeleteSecret}
+      />
     </section>
   );
 };

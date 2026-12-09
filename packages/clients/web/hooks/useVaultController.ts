@@ -411,5 +411,6 @@ export function useVaultController() {
     setIdleTimeoutMs,
     changeMasterPassword,
     rotateDek,
+    getMcpSetup: () => requireBackend().getMcpSetup(),
   };
 }

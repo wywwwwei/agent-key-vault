@@ -427,6 +427,14 @@ export class RemoteIsolatedProxyBackend implements VaultBackend {
     });
   }
 
+  getMcpSetup(): Promise<{
+    mcpEntryPath: string;
+    vaultFilePath: string;
+    configJson: string;
+  }> {
+    return this.requestJson("/v1/setup/mcp");
+  }
+
   getDaemonBackendStatus(): Promise<{
     status: VaultBackendStatus;
     lastT3nProbeState: T3nConnectionState | null;

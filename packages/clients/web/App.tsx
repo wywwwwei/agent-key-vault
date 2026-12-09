@@ -20,6 +20,8 @@ export const App: React.FC = () => {
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [testingSecret, setTestingSecret] = useState<RedactedSecretView | null>(null);
+  const [locking, setLocking] = useState(false);
+  const [lockError, setLockError] = useState<string | null>(null);
 
   const {
     daemonConnected,
@@ -51,13 +53,23 @@ export const App: React.FC = () => {
     setIdleTimeoutMs,
     changeMasterPassword,
     rotateDek,
+    getMcpSetup,
   } = useVaultController();
 
-  const handleLock = () => {
-    void lockVault();
-    setSecurityModalOpen(false);
-    setAddModalOpen(false);
-    setTestingSecret(null);
+  const handleLock = async () => {
+    if (locking) return;
+    setLocking(true);
+    setLockError(null);
+    try {
+      await lockVault();
+      setSecurityModalOpen(false);
+      setAddModalOpen(false);
+      setTestingSecret(null);
+    } catch (err) {
+      setLockError(err instanceof Error ? err.message : "Authority refused or failed lock request.");
+    } finally {
+      setLocking(false);
+    }
   };
 
   const isUnlocked = daemonConnected && lockStatus.initialized && !lockStatus.locked;
@@ -80,13 +92,13 @@ export const App: React.FC = () => {
       />
 
       <main
-        className={`flex-1 max-w-[1600px] w-full mx-auto px-5 sm:px-10 py-6 ${
+        className={`flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-8 py-6 ${
           !isUnlocked ? "flex flex-col justify-center" : ""
         }`}
       >
-        {vaultError && (
+        {(vaultError || lockError) && (
           <div className="mb-5 rounded-xl bg-rose-500/10 border border-rose-500/40 px-4 py-3 text-sm text-rose-200">
-            <strong>Vault Error:</strong> {vaultError}
+            <strong>Vault Error:</strong> {lockError ?? vaultError}
           </div>
         )}
 
@@ -140,6 +152,7 @@ export const App: React.FC = () => {
       <McpSetupModal
         open={mcpModalOpen}
         onClose={() => setMcpModalOpen(false)}
+        onLoadSetup={getMcpSetup}
       />
 
       <VaultSecurityModal
