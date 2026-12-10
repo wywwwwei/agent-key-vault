@@ -43,6 +43,9 @@ export class AuditRepository {
 
   async appendEntry(entry: AuditEntry): Promise<void> {
     if (this.store.updateItem) {
+      const hasJournal = await this.store.getItem(VAULT_AUDIT_JOURNAL_STORAGE_KEY);
+      const legacySeed =
+        !hasJournal && this.fallbackLegacyEntries ? await this.fallbackLegacyEntries() : [];
       await this.store.updateItem(VAULT_AUDIT_JOURNAL_STORAGE_KEY, (current) => {
         let existing: AuditEntry[] = [];
         if (current) {
@@ -52,6 +55,8 @@ export class AuditRepository {
             : Array.isArray(parsed.entries)
               ? parsed.entries
               : [];
+        } else if (legacySeed.length > 0) {
+          existing = legacySeed;
         }
         const expectedNextSeq = existing.length + 1;
         const expectedPrevHash =
