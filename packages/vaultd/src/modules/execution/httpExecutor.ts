@@ -163,8 +163,15 @@ export async function executeHttpProxy(
     callerMetadata,
   };
 
+  const protectedHeaderName = record.headerName.toLowerCase();
+  const conflictingHeaderKey = Object.keys(req.headers ?? {}).find(
+    (k) => k.trim().toLowerCase() === protectedHeaderName
+  );
+  const sanitizedReqHeaders = Object.fromEntries(
+    Object.entries(req.headers ?? {}).filter(([k]) => k.trim().toLowerCase() !== protectedHeaderName)
+  );
   const plannerHeaders: Record<string, string> = {
-    ...(req.headers ?? {}),
+    ...sanitizedReqHeaders,
     [record.headerName]: `${record.headerPrefix}${record.placeholder}`,
   };
   const policySummary = policyPort.summarize(record.policy);
@@ -252,6 +259,30 @@ export async function executeHttpProxy(
       trace,
     };
   };
+
+  if (conflictingHeaderKey) {
+    let host = "invalid";
+    let path = "/";
+    try {
+      const u = new URL(req.url);
+      host = u.hostname.toLowerCase();
+      path = u.pathname;
+    } catch {
+      // ignore URL parse error
+    }
+    return recordDenied(
+      403,
+      {
+        allowed: false,
+        ruleMatched: "PROTECTED_HEADER_OVERRIDE",
+        reason: `PROTECTED_HEADER_OVERRIDE: client cannot supply protected header "${record.headerName}"`,
+        method: req.method,
+        host,
+        path,
+      },
+      req.url
+    );
+  }
 
   const maxRequestBodyBytes = req.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
   if (req.body && getUtf8ByteLength(req.body) > maxRequestBodyBytes) {

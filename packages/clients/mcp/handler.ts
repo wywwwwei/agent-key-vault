@@ -151,6 +151,7 @@ export async function handleMcpMessage(
             ? (args.headers as Record<string, string>)
             : undefined;
         const body = typeof args.body === "string" ? args.body : undefined;
+        const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
 
         const res = await client.executeProxy({
           credentialId,
@@ -160,6 +161,7 @@ export async function handleMcpMessage(
           url,
           headers,
           body,
+          timeoutMs,
         });
 
         return {

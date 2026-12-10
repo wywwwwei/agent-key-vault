@@ -213,5 +213,5 @@ npm run build:all
 │       ├── remote-storage/             # RemoteCiphertextStoreProvider (encrypted CAS envelope store only; no KEK/DEK)
 │       ├── t3/                         # T3ProfileProvider, t3nAdapter & TEE contract (contracts/vault-proxy)
 │       └── template/                   # Third-party Profile SPI scaffold
-└── tests/                              # Vitest test suite (76 tests across 25 files)
+└── tests/                              # Vitest test suite (77 tests across 26 files)
 ```

@@ -19,12 +19,16 @@ import {
   createNodeKeychainProvider,
   createNodePinnedFetch,
   getDefaultVaultFilePath,
+  type DnsResolver,
+  type PinnedFetch,
 } from "../infrastructure";
 import { createAuthorityRuntime } from "./authorityRuntime";
 
 export interface StartDaemonBootstrapOptions {
   remoteStorePort?: VaultStorePort;
   vaultFilePath?: string;
+  dnsResolver?: DnsResolver;
+  pinnedFetch?: PinnedFetch;
 }
 
 export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions = {}) {
@@ -44,8 +48,8 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
     database,
     keychain,
     idleTimeoutMs: Number.isFinite(idleTimeoutMs) ? idleTimeoutMs : undefined,
-    dnsResolver: createNodeDnsResolver(),
-    pinnedFetch: createNodePinnedFetch(),
+    dnsResolver: bootstrap.dnsResolver ?? createNodeDnsResolver(),
+    pinnedFetch: bootstrap.pinnedFetch ?? createNodePinnedFetch(),
     remoteStorePort: bootstrap.remoteStorePort,
     adminToken,
     agentToken,

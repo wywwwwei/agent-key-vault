@@ -213,5 +213,5 @@ npm run build:all
 │       ├── remote-storage/             # RemoteCiphertextStoreProvider（纯密文 CAS 存储，不持有 KEK/DEK）
 │       ├── t3/                         # T3ProfileProvider、t3nAdapter 与 TEE 合约（contracts/vault-proxy）
 │       └── template/                   # 第三方 Profile SPI 脚手架模板
-└── tests/                              # Vitest 测试套件（25 个测试文件、76 个用例）
+└── tests/                              # Vitest 测试套件（26 个测试文件、77 个用例）
 ```
