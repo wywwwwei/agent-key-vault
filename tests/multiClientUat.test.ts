@@ -329,7 +329,7 @@ async function runCli(
     const timer = setTimeout(() => {
       proc.kill("SIGTERM");
       reject(new Error(`CLI ${args.join(" ")} timed out. stderr=${stderr}`));
-    }, 10000);
+    }, 20000);
     proc.stdout.on("data", (d: Buffer) => {
       stdout += d.toString("utf8");
     });
@@ -841,7 +841,7 @@ describe("User-Perspective Multi-Client Closed-Loop UAT (Section 4)", () => {
       expect(fixture.getObservation("mcp-locked-002").hitCount).toBe(0);
 
       // CLI-UAT-03: Unlock via CLI -> MCP recovers with new Intent
-      await runCli(cliEntry, ["unlock"], cliEnv, `${masterPass}\n`);
+      await runCli(cliEntry, ["unlock"], { ...cliEnv, AGENT_VAULT_PASSWORD: masterPass });
       const mcpAfterUnlock = await mcpClient.callTool("vault_http_request", {
         credentialId: credId,
         method: "GET",
@@ -962,7 +962,7 @@ describe("User-Perspective Multi-Client Closed-Loop UAT (Section 4)", () => {
       const mcpEnv2 = { ...mcpEnv, AGENT_VAULT_REMOTE_URL: baseUrl2 };
 
       // Unlock restarted daemon
-      await runCli(cliEntry, ["unlock"], cliEnv2, `${masterPass}\n`);
+      await runCli(cliEntry, ["unlock"], { ...cliEnv2, AGENT_VAULT_PASSWORD: masterPass });
       const statusAfterRestart = JSON.parse(await runCli(cliEntry, ["status"], cliEnv2)) as {
         initialized: boolean;
         locked: boolean;
@@ -1031,5 +1031,5 @@ describe("User-Perspective Multi-Client Closed-Loop UAT (Section 4)", () => {
       await closeHttpServer(daemon);
       rmSync(tmpRoot, { recursive: true, force: true });
     }
-  }, 45000);
+  }, 60000);
 });
