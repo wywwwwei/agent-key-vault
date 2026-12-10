@@ -237,6 +237,19 @@ export class UdsCoreServer {
                 } satisfies UdsReply)}\n`
               );
             })
+            .catch((err) => {
+              socket.write(
+                `${JSON.stringify({
+                  protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+                  id: msg.id,
+                  error: {
+                    statusCode: 500,
+                    code: "UDS_AUTH_ERROR",
+                    message: err instanceof Error ? err.message : String(err),
+                  },
+                } satisfies UdsReply)}\n`
+              );
+            })
             .finally(done);
         } else if (msg.kind === "dispatch" && msg.command) {
           void this.core
@@ -247,6 +260,19 @@ export class UdsCoreServer {
                   protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
                   id: msg.id,
                   result,
+                } satisfies UdsReply)}\n`
+              );
+            })
+            .catch((err) => {
+              socket.write(
+                `${JSON.stringify({
+                  protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+                  id: msg.id,
+                  error: {
+                    statusCode: 500,
+                    code: "UDS_DISPATCH_ERROR",
+                    message: err instanceof Error ? err.message : String(err),
+                  },
                 } satisfies UdsReply)}\n`
               );
             })

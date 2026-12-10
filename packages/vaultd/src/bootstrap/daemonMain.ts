@@ -136,14 +136,19 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
         });
 
   const discoveryPath = `${vaultPath}.vaultd.json`;
-  const cleanup = () => {
-    try {
-      unlinkSync(discoveryPath);
-    } catch {
-      // ignore
-    }
-    void udsServer?.close();
-    void runtime.durableStore.close?.();
+  let cleanupPromise: Promise<void> | null = null;
+  const cleanup = (): Promise<void> => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      try {
+        unlinkSync(discoveryPath);
+      } catch {
+        // ignore
+      }
+      await udsServer?.close();
+      await runtime.durableStore.close?.();
+    })();
+    return cleanupPromise;
   };
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
@@ -179,17 +184,24 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
     });
   });
 
-  server.on("close", cleanup);
+  server.on("close", () => {
+    void cleanup();
+  });
   process.once("SIGINT", () => {
-    cleanup();
-    process.exit(0);
+    void cleanup().finally(() => process.exit(0));
   });
   process.once("SIGTERM", () => {
-    cleanup();
-    process.exit(0);
+    void cleanup().finally(() => process.exit(0));
   });
 
-  return server;
+  const handle = server as http.Server & { shutdown?: () => Promise<void> };
+  handle.shutdown = async () => {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await cleanup();
+  };
+
+  return handle;
 }
 
 if (

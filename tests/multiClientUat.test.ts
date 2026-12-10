@@ -307,8 +307,14 @@ class McpStdioClient {
   }
 }
 
-async function closeHttpServer(server: http.Server | undefined): Promise<void> {
+async function closeHttpServer(
+  server: (http.Server & { shutdown?: () => Promise<void> }) | undefined
+): Promise<void> {
   if (!server) return;
+  if (typeof server.shutdown === "function") {
+    await server.shutdown();
+    return;
+  }
   server.closeAllConnections?.();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 }
