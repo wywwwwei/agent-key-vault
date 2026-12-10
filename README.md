@@ -198,20 +198,20 @@ npm run build:all
 │   │   ├── web/                        # Thin Web Control Plane (App.tsx, hooks/, components/*, i18n/)
 │   │   ├── cli/                        # vaultCli.ts (status, init, lock, unlock, passwd, rotate-dek, profiles, migrate, doctor)
 │   │   └── mcp/                        # Stdio MCP Server (server.ts, handler.ts with /v1/audit/self)
-│   ├── client-vaultd-api/              # Contract Boundary 1: Client <-> vaultd (v1 DTO, errors, scopes, helpers)
+│   ├── client-vaultd-api/              # Contract Boundary 1: Client <-> vaultd (v1 DTO, schemas, errors, testkit)
 │   ├── vaultd/src/                     # Runtime Module 2: Single authoritative control daemon
-│   │   ├── bootstrap/                  # Composition Root (authorityRuntime.ts, daemonMain.ts)
-│   │   ├── kernel/                     # AuthorityKernel, UnitOfWork, CapabilityPermitIssuer, InvariantRegistry
+│   │   ├── bootstrap/                  # Composition Root (createAuthorityStore/Kernel/Modules/Registry/Workflows/Dispatcher, authorityRuntime, daemonMain)
+│   │   ├── kernel/                     # AuthorityKernel, DurableAuthorityStore, UnitOfWork, IdempotencyStore, CapabilityPermitIssuer
 │   │   ├── workflows/                  # executeCredentialWorkflow, migrateCredentialWorkflow, lockAuthorityWorkflow
 │   │   ├── gateway/                    # Isolated HTTP/Static Gateway & CoreAuthorityPort (in-proc / 0600 UDS)
-│   │   ├── runtime/                    # Scoped Provider Host isolation (providerHostClient.ts, providerHostMain.ts)
+│   │   ├── runtime/                    # Scoped Provider Host isolation & supervision (providerHostSupervisor, providerHostClient, providerHostMain)
 │   │   ├── modules/                    # 8 vertical capability owners (identity/lifecycle/credentials/policy/execution/audit/profiles/migration)
-│   │   └── infrastructure/             # AuthorityDatabase, fileEnvelopeStore.ts, nodeKeychain.ts, nodeNetworkTransport.ts, netAddressCheck.ts, cryptoPrimitives.ts
+│   │   └── infrastructure/             # FileAuthorityStore (Snapshot + SHA-256 WAL + 0700/0600 lock), MemoryAuthorityStore, Keychain, Transport, Crypto
 │   ├── profile-spi/                    # Contract Boundary 2: vaultd <-> Profile (orthogonal Ports, v1 SPI & Testkit)
 │   └── profiles/                       # Runtime Module 3: Execution & ciphertext custody implementations
 │       ├── local/                      # LocalProfileProvider
 │       ├── remote-storage/             # RemoteCiphertextStoreProvider (encrypted CAS envelope store only; no KEK/DEK)
 │       ├── t3/                         # T3ProfileProvider, t3nAdapter & TEE contract (contracts/vault-proxy)
 │       └── template/                   # Third-party Profile SPI scaffold
-└── tests/                              # Vitest test suite (71 tests across 23 files)
+└── tests/                              # Vitest test suite (76 tests across 25 files)
 ```

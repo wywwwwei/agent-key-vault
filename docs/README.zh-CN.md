@@ -198,20 +198,20 @@ npm run build:all
 │   │   ├── web/                        # 瘦身 Web 控制面板（App.tsx、hooks/、components/*、i18n/）
 │   │   ├── cli/                        # vaultCli.ts（status, init, lock, unlock, passwd, rotate-dek, profiles, migrate, doctor）
 │   │   └── mcp/                        # Stdio MCP Server（server.ts、handler.ts + /v1/audit/self）
-│   ├── client-vaultd-api/              # 契约边界 1：Client <-> vaultd（v1 DTO、错误码、Scope、Helpers）
+│   ├── client-vaultd-api/              # 契约边界 1：Client <-> vaultd（v1 DTO、运行时 Schema、错误码、Testkit）
 │   ├── vaultd/src/                     # 运行时模块 2：唯一控制权威守护进程
-│   │   ├── bootstrap/                  # Composition Root（authorityRuntime.ts、daemonMain.ts）
-│   │   ├── kernel/                     # AuthorityKernel、UnitOfWork、CapabilityPermitIssuer、InvariantRegistry
+│   │   ├── bootstrap/                  # Composition Root（createAuthorityStore/Kernel/Modules/Registry/Workflows/Dispatcher、authorityRuntime、daemonMain）
+│   │   ├── kernel/                     # AuthorityKernel、DurableAuthorityStore、UnitOfWork、IdempotencyStore、CapabilityPermitIssuer
 │   │   ├── workflows/                  # executeCredentialWorkflow、migrateCredentialWorkflow、lockAuthorityWorkflow
 │   │   ├── gateway/                    # 与 Authority Core 隔离的 HTTP/Static 网关与 CoreAuthorityPort（同进程 / 0600 UDS）
-│   │   ├── runtime/                    # Scoped Provider Host 进程/能力隔离层（providerHostClient.ts、providerHostMain.ts）
+│   │   ├── runtime/                    # Scoped Provider Host 进程隔离与监管（providerHostSupervisor、providerHostClient、providerHostMain）
 │   │   ├── modules/                    # 8 个垂直隔离能力域模块（identity/lifecycle/credentials/policy/execution/audit/profiles/migration）
-│   │   └── infrastructure/             # AuthorityDatabase、fileEnvelopeStore.ts、nodeKeychain.ts、nodeNetworkTransport.ts、netAddressCheck.ts、cryptoPrimitives.ts
+│   │   └── infrastructure/             # FileAuthorityStore（Snapshot + SHA-256 WAL + 0700/0600 文件锁）、MemoryAuthorityStore、Keychain、Transport、Crypto
 │   ├── profile-spi/                    # 契约边界 2：vaultd <-> Profile（正交 Port、v1 SPI 与 Testkit）
 │   └── profiles/                       # 运行时模块 3：执行与密文存储实现
 │       ├── local/                      # LocalProfileProvider
 │       ├── remote-storage/             # RemoteCiphertextStoreProvider（纯密文 CAS 存储，不持有 KEK/DEK）
 │       ├── t3/                         # T3ProfileProvider、t3nAdapter 与 TEE 合约（contracts/vault-proxy）
 │       └── template/                   # 第三方 Profile SPI 脚手架模板
-└── tests/                              # Vitest 测试套件（23 个测试文件、71 个用例）
+└── tests/                              # Vitest 测试套件（25 个测试文件、76 个用例）
 ```
