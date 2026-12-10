@@ -3,6 +3,11 @@ import * as net from "node:net";
 import { createInterface } from "node:readline";
 import type { TokenScope } from "@agent-key-vault/client-vaultd-api";
 
+export const CORE_TRANSPORT_PROTOCOL_VERSION = 1;
+export const DEFAULT_UDS_MAX_MESSAGE_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const DEFAULT_UDS_TIMEOUT_MS = 15_000;
+export const DEFAULT_UDS_MAX_CONCURRENT = 64;
+
 export interface GatewayAuthenticatedSession {
   sessionId: string;
   label: string;
@@ -100,6 +105,7 @@ export class InProcessCoreTransport implements CoreAuthorityPort {
 }
 
 interface UdsEnvelope {
+  protocolVersion: number;
   id: string;
   kind: "auth" | "dispatch";
   authorizationHeader?: string;
@@ -107,21 +113,37 @@ interface UdsEnvelope {
 }
 
 interface UdsReply {
+  protocolVersion: number;
   id: string;
   session?: GatewayAuthenticatedSession | null;
   result?: CoreCommandResult;
+  error?: CoreCommandError;
+}
+
+export interface UdsTransportOptions {
+  maxMessageBytes?: number;
+  timeoutMs?: number;
+  maxConcurrent?: number;
 }
 
 /**
- * Unix Domain Socket / Named Pipe Core server enforcing `0600` owner-only permissions on UNIX sockets.
+ * Unix Domain Socket / Named Pipe Core server enforcing `0600` owner-only permissions,
+ * protocol version checks, frame size limits, concurrency bounds, and malformed frame rejection (`AO-P1-01`).
  */
 export class UdsCoreServer {
   private server: net.Server | null = null;
+  private inFlight = 0;
+  private readonly maxMessageBytes: number;
+  private readonly maxConcurrent: number;
 
   constructor(
     private readonly socketPath: string,
-    private readonly core: CoreAuthorityPort
-  ) {}
+    private readonly core: CoreAuthorityPort,
+    options: UdsTransportOptions = {}
+  ) {
+    this.maxMessageBytes = options.maxMessageBytes ?? DEFAULT_UDS_MAX_MESSAGE_BYTES;
+    this.maxConcurrent = options.maxConcurrent ?? DEFAULT_UDS_MAX_CONCURRENT;
+  }
 
   async start(): Promise<void> {
     try {
@@ -133,22 +155,115 @@ export class UdsCoreServer {
     this.server = net.createServer((socket) => {
       const rl = createInterface({ input: socket, crlfDelay: Infinity });
       rl.on("line", (line) => {
+        if (Buffer.byteLength(line, "utf8") > this.maxMessageBytes) {
+          socket.write(
+            `${JSON.stringify({
+              protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+              id: "oversized",
+              error: {
+                statusCode: 413,
+                code: "UDS_FRAME_TOO_LARGE",
+                message: `UDS frame exceeds maxMessageBytes (${this.maxMessageBytes})`,
+              },
+            } satisfies UdsReply)}\n`
+          );
+          socket.end();
+          return;
+        }
         const trimmed = line.trim();
         if (!trimmed) return;
         let msg: UdsEnvelope;
         try {
           msg = JSON.parse(trimmed) as UdsEnvelope;
         } catch {
+          socket.write(
+            `${JSON.stringify({
+              protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+              id: "malformed",
+              error: {
+                statusCode: 400,
+                code: "UDS_MALFORMED_FRAME",
+                message: "Malformed JSON frame on UDS transport",
+              },
+            } satisfies UdsReply)}\n`
+          );
           return;
         }
+
+        if (msg.protocolVersion !== CORE_TRANSPORT_PROTOCOL_VERSION) {
+          socket.write(
+            `${JSON.stringify({
+              protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+              id: msg.id || "unknown",
+              error: {
+                statusCode: 400,
+                code: "UDS_PROTOCOL_MISMATCH",
+                message: `Unsupported UDS protocolVersion=${String(msg.protocolVersion)}`,
+              },
+            } satisfies UdsReply)}\n`
+          );
+          return;
+        }
+
+        if (this.inFlight >= this.maxConcurrent) {
+          socket.write(
+            `${JSON.stringify({
+              protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+              id: msg.id,
+              error: {
+                statusCode: 503,
+                code: "UDS_CONCURRENCY_LIMIT",
+                message: "UDS Core concurrency limit exceeded",
+              },
+            } satisfies UdsReply)}\n`
+          );
+          return;
+        }
+
+        this.inFlight += 1;
+        const done = () => {
+          this.inFlight = Math.max(0, this.inFlight - 1);
+        };
+
         if (msg.kind === "auth") {
-          void this.core.authenticateBearer(msg.authorizationHeader).then((session) => {
-            socket.write(`${JSON.stringify({ id: msg.id, session } satisfies UdsReply)}\n`);
-          });
+          void this.core
+            .authenticateBearer(msg.authorizationHeader)
+            .then((session) => {
+              socket.write(
+                `${JSON.stringify({
+                  protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+                  id: msg.id,
+                  session,
+                } satisfies UdsReply)}\n`
+              );
+            })
+            .finally(done);
         } else if (msg.kind === "dispatch" && msg.command) {
-          void this.core.dispatch(msg.command).then((result) => {
-            socket.write(`${JSON.stringify({ id: msg.id, result } satisfies UdsReply)}\n`);
-          });
+          void this.core
+            .dispatch(msg.command)
+            .then((result) => {
+              socket.write(
+                `${JSON.stringify({
+                  protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+                  id: msg.id,
+                  result,
+                } satisfies UdsReply)}\n`
+              );
+            })
+            .finally(done);
+        } else {
+          done();
+          socket.write(
+            `${JSON.stringify({
+              protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+              id: msg.id || "unknown",
+              error: {
+                statusCode: 400,
+                code: "UDS_INVALID_KIND",
+                message: "Invalid UDS envelope kind",
+              },
+            } satisfies UdsReply)}\n`
+          );
         }
       });
     });
@@ -184,28 +299,59 @@ export class UdsCoreServer {
 
 export class UdsCoreClient implements CoreAuthorityPort {
   private nextId = 1;
+  private readonly maxMessageBytes: number;
+  private readonly timeoutMs: number;
 
   constructor(
     readonly authorityId: string,
-    private readonly socketPath: string
-  ) {}
+    private readonly socketPath: string,
+    options: UdsTransportOptions = {}
+  ) {
+    this.maxMessageBytes = options.maxMessageBytes ?? DEFAULT_UDS_MAX_MESSAGE_BYTES;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_UDS_TIMEOUT_MS;
+  }
 
-  private request(envelope: Omit<UdsEnvelope, "id">): Promise<UdsReply> {
+  private request(envelope: Omit<UdsEnvelope, "id" | "protocolVersion">): Promise<UdsReply> {
     const id = `uds_${this.nextId++}`;
+    const serialized = `${JSON.stringify({
+      ...envelope,
+      protocolVersion: CORE_TRANSPORT_PROTOCOL_VERSION,
+      id,
+    } satisfies UdsEnvelope)}\n`;
+
+    if (Buffer.byteLength(serialized, "utf8") > this.maxMessageBytes) {
+      return Promise.reject(
+        new Error(`UDS request exceeds maxMessageBytes (${this.maxMessageBytes})`)
+      );
+    }
+
     return new Promise((resolve, reject) => {
       const socket = net.createConnection(this.socketPath, () => {
-        socket.write(`${JSON.stringify({ ...envelope, id } satisfies UdsEnvelope)}\n`);
+        socket.write(serialized);
       });
       const rl = createInterface({ input: socket, crlfDelay: Infinity });
+      const timer = setTimeout(() => {
+        rl.close();
+        socket.destroy();
+        reject(new Error(`UDS Core request timed out after ${this.timeoutMs}ms`));
+      }, this.timeoutMs);
+
       socket.once("error", (err) => {
+        clearTimeout(timer);
         rl.close();
         reject(err);
       });
       rl.once("line", (line) => {
+        clearTimeout(timer);
         rl.close();
         socket.end();
         try {
-          resolve(JSON.parse(line) as UdsReply);
+          const parsed = JSON.parse(line) as UdsReply;
+          if (parsed.error) {
+            reject(new Error(`[${parsed.error.code}] ${parsed.error.message}`));
+            return;
+          }
+          resolve(parsed);
         } catch (err) {
           reject(err);
         }

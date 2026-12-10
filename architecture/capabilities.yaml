@@ -1,69 +1,129 @@
-# Agent Key Vault — Authoritative Capability Coverage Ledger
-# Every security & architectural capability ID must declare an owner, invariants, and verifiable automated tests.
+# Agent Key Vault — Authoritative Capability Coverage Ledger (`AO-P1-06`)
+# Every Capability ID declares a single Owner, Invariant, Test File, and Concrete Test Case match.
 
 capabilities:
-  - id: AR01..AR10
+  - id: ARCH-01
     owner: kernel
-    commands: [IssueExecutionPermit, ExecuteCommand, VerifyInvariants]
-    invariants: [single-authority, single-use-permit, no-local-fallback, gateway-core-isolation, provider-host-isolation]
-    tests: [tests/targetArchitecture.test.ts, tests/kernelAndWorkflows.test.ts, tests/gatewayCoreIsolation.test.ts, tests/providerHostIsolation.test.ts, tests/clientContract.test.ts]
+    invariants: [client-contract-only-imports]
+    tests: [tests/clientContract.test.ts]
+    cases: [retires --offline from CLI and verifies clients never import vaultd internals]
 
-  - id: A01..A06
+  - id: ARCH-08
+    owner: gateway
+    invariants: [gateway-core-isolation-0600-uds]
+    tests: [tests/gatewayCoreIsolation.test.ts]
+    cases: [runs HTTP Gateway cleanly over 0600 UNIX Domain Socket RPC]
+
+  - id: ARCH-09
+    owner: runtime
+    invariants: [provider-host-capability-isolation]
+    tests: [tests/providerHostIsolation.test.ts]
+    cases: [enforces per-call capability grants and rejects forged/unpermitted calls fail-closed]
+
+  - id: STORE-01
+    owner: kernel
+    invariants: [durable-authority-store-contract-and-wal-recovery]
+    tests: [tests/durableAuthorityStore.test.ts]
+    cases: [commits PREPARE->Snapshot->COMMIT atomically and recovers cleanly after trailing WAL truncation]
+
+  - id: STORE-07
+    owner: infrastructure
+    invariants: [wal-middle-corruption-and-sequence-jump-fail-closed]
+    tests: [tests/durableAuthorityStore.test.ts]
+    cases: [fails closed in Recovery Mode on middle WAL corruption or unsupported formatVersion]
+
+  - id: STORE-16
+    owner: infrastructure
+    invariants: [0700-dir-0600-file-exclusive-lock]
+    tests: [tests/fileStore.test.ts]
+    cases: [enforces 0700/0600 permissions, fails closed on corrupted JSON/permission/read errors]
+
+  - id: AUTH-03
     owner: identity
-    commands: [AuthenticateBearer, IssueSessionToken, RevokeToken, CheckHttpBoundary]
-    invariants: [fail-closed-auth, loopback-host-origin-guard, zero-plaintext-error, persisted-token-sessions]
-    tests: [tests/daemonSecurity.test.ts, tests/targetArchitecture.test.ts, tests/persistedTokenSessions.test.ts]
+    invariants: [persisted-token-sessions-ttl-revocation]
+    tests: [tests/persistedTokenSessions.test.ts]
+    cases: [persists issued sessions and revocations to AuthorityDatabase.sessionStore across restarts]
 
-  - id: V01..V08
+  - id: AUTH-05
+    owner: identity
+    invariants: [authoritative-actor-bound-from-verified-token]
+    tests: [tests/actorContext.test.ts]
+    cases: [propagates authenticated actorId, sessionId, tokenId, and scope through ProfileRouter]
+
+  - id: AUTH-07
+    owner: gateway
+    invariants: [loopback-host-origin-cross-site-preflight-guard]
+    tests: [tests/daemonSecurity.test.ts]
+    cases: [enforces loopback Host, Origin, Cross-Site, Preflight, and Bearer Auth]
+
+  - id: VAULT-01
     owner: lifecycle
-    commands: [InitializeVault, UnlockVault, LockAuthority, ChangeMasterPassword, RotateDek]
-    invariants: [dek-zeroized-on-lock, permits-revoked-on-lock, no-corruption-on-bad-password]
-    tests: [tests/envelopeLifecycle.test.ts, tests/kernelAndWorkflows.test.ts, tests/fileStore.test.ts]
+    invariants: [envelope-encryption-offline-copy-cannot-decrypt]
+    tests: [tests/envelopeLifecycle.test.ts]
+    cases: [stores ONLY ciphertext, nonces, KDF salt/params, and wrapped DEK in vault.json]
 
-  - id: C01..C07
+  - id: VAULT-09
+    owner: lifecycle
+    invariants: [lock-revokes-all-unconsumed-permits]
+    tests: [tests/kernelAndWorkflows.test.ts]
+    cases: [enforces single-use ExecutionPermits, bindingRevision checks, and permit revocation on lockAuthorityWorkflow]
+
+  - id: CRED-02
     owner: credentials
-    commands: [AddCredential, UpdatePolicy, DeleteCredential, GetExecutionDescriptor]
-    invariants: [redacted-views-only, default-profile-on-create, actor-context-propagated]
-    tests: [tests/enclaveVault.test.ts, tests/actorContext.test.ts]
+    invariants: [redacted-views-only-never-expose-plaintext]
+    tests: [tests/enclaveVault.test.ts]
+    cases: [never exposes plaintext secret in listRedacted or getPlannerCapabilities]
 
-  - id: N01..N09
+  - id: CRED-04
+    owner: credentials
+    invariants: [binding-v3-storage-material-execution-refs]
+    tests: [tests/bindingV3AndRemoteEnvelope.test.ts]
+    cases: [populates CredentialBindingV3 refs and executes Remote Credential strictly from verified RemoteEnvelopeV1]
+
+  - id: CRED-09
+    owner: policy
+    invariants: [read-only-get-head-only]
+    tests: [tests/policyEngine.test.ts]
+    cases: [allows GET on allowlisted GitHub API path in read-only mode]
+
+  - id: CRED-14
+    owner: policy
+    invariants: [persistent-rate-limit-fail-closed]
+    tests: [tests/targetArchitecture.test.ts]
+    cases: [PersistentRateLimitStore serializes concurrent consume() calls and fails closed on corruption]
+
+  - id: EXEC-06
     owner: execution
-    commands: [EvaluatePolicy, ResolvePinnedDns, ExecutePinnedHttp, DryRunRequest]
-    invariants: [ssrf-ip-blocked, dns-rebinding-pinned, redirect-hop-checked, dryrun-no-unseal-no-send]
-    tests: [tests/ssrfAndRedirect.test.ts, tests/dryRun.test.ts, tests/securityRegression.test.ts]
+    invariants: [ssrf-ip-dns-rebinding-redirect-guards]
+    tests: [tests/ssrfAndRedirect.test.ts]
+    cases: [blocks IPv4 loopback, IPv6 loopback, RFC1918, link-local, ULA, CGNAT, and Cloud Metadata]
 
-  - id: U01..U06
+  - id: EXEC-15
+    owner: execution
+    invariants: [defense-in-depth-response-scrubber]
+    tests: [tests/securityRegression.test.ts]
+    cases: [scrubs raw, JSON-escaped, URL-encoded, Base64, and chunked secrets as defense-in-depth]
+
+  - id: EXEC-20
+    owner: execution
+    invariants: [dryrun-no-unseal-no-dns-no-send]
+    tests: [tests/dryRun.test.ts]
+    cases: [never unseals secrets, resolves DNS, or calls fetch/remoteExecutor when dryRun is true]
+
+  - id: AUDIT-02
     owner: audit
-    commands: [AppendSignedAudit, VerifyChain, RecoverDanglingIntents, QueryAuditPage, QueryCallerScope]
-    invariants: [hash-chain-ecdsa-p256, single-terminal-per-intent, caller-scoped-audit]
-    tests: [tests/auditLedger.test.ts, tests/auditStateMachine.test.ts, tests/scopedAudit.test.ts]
+    invariants: [single-terminal-per-intent-and-recovery]
+    tests: [tests/auditStateMachine.test.ts]
+    cases: [links every post-intent terminal (DENIED / FAILED / UNKNOWN) via intentSeq]
 
-  - id: W01..W07
-    owner: profiles
-    commands: [RegisterProfile, VerifyProfileReady, SetDefaultProfile, HealthCheck]
-    invariants: [no-remote-vaultd-loop, attestation-required-for-t3, no-global-backend-registry-bypass]
-    tests: [tests/remoteStorageProfile.test.ts, tests/targetArchitecture.test.ts, tests/vaultBackend.test.ts]
+  - id: AUDIT-06
+    owner: audit
+    invariants: [hash-chain-ecdsa-p256-tamper-detection]
+    tests: [tests/auditLedger.test.ts]
+    cases: [appends hash-chained ECDSA-signed entries and verifies integrity]
 
-  - id: L01..L04
-    owner: lifecycle
-    commands: [LockAuthorityWorkflow, PersistentAuthorityDatabase]
-    invariants: [exclusive-authority-transactions, atomic-lock-permit-revocation]
-    tests: [tests/targetArchitecture.test.ts, tests/kernelAndWorkflows.test.ts]
-
-  - id: M01..M04
-    owner: migration
-    commands: [PlanMigration, PrepareRemoteCiphertext, VerifyTarget, CommitBindingSwitch, RollbackMigration]
-    invariants: [ciphertext-only-cas-transfer, binding-revision-fenced, rollback-on-failure]
-    tests: [tests/kernelAndWorkflows.test.ts, tests/targetArchitecture.test.ts]
-
-  - id: P01..P08
-    owner: profiles
-    commands: [RouteByCredentialBinding, ProvisionRemoteCiphertext]
-    invariants: [per-credential-binding-isolation, fail-closed-missing-profile]
-    tests: [tests/remoteStorageProfile.test.ts, tests/targetArchitecture.test.ts, tests/vaultBackend.test.ts]
-
-  - id: T01..T04
-    owner: execution
-    commands: [DryRunPolicyValidation, VerifyT3Attestation]
-    invariants: [dryrun-validated-not-sent, t3-attestation-fail-closed]
-    tests: [tests/dryRun.test.ts, tests/vaultBackend.test.ts]
+  - id: AUDIT-11
+    owner: audit
+    invariants: [caller-scoped-agent-audit-isolation]
+    tests: [tests/scopedAudit.test.ts]
+    cases: [restricts /v1/audit to Admin with cursor pagination while /v1/audit/self isolates each Agent caller]

@@ -13,3 +13,9 @@ export {
   type ProviderHostRpcRequest,
   type ProviderHostRpcResponse,
 } from "./providerHostMain";
+export {
+  ProviderHostSupervisor,
+  redactProviderStderr,
+  type ProviderHostSupervisorOptions,
+  type SupervisorState,
+} from "./providerHostSupervisor";

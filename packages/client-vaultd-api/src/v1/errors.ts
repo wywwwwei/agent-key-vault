@@ -10,6 +10,7 @@ export type ClientApiErrorCode =
   | "DELEGATION_HOP_LIMIT"
   | "POLICY_DENIED"
   | "BAD_REQUEST"
+  | "CONTRACT_VALIDATION_ERROR"
   | "NOT_FOUND"
   | "DAEMON_ERROR";
 

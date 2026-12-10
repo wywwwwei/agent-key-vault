@@ -2,10 +2,16 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { assertValidExecuteProxyResponse } from "@agent-key-vault/client-vaultd-api";
+import { verifyClientContractRoundtripFixtures } from "../packages/client-vaultd-api/src/testkit/contractSuite";
 import { VaultdClientTransport } from "../packages/clients/shared/vaultdClientTransport";
 
 describe("Thin Client Contract & CLI No-Offline Enforcement", () => {
   it("retires --offline from CLI and verifies clients never import vaultd internals", () => {
+    expect(verifyClientContractRoundtripFixtures().passed).toBe(4);
+    expect(() =>
+      assertValidExecuteProxyResponse({ allowed: true, statusCode: 200, outcome: "bogus-enum" })
+    ).toThrow(/Unknown ExecutionOutcome/i);
     const cliSrc = readFileSync(resolve(process.cwd(), "packages/clients/cli/vaultCli.ts"), "utf8");
     expect(cliSrc).not.toContain("AGENT_VAULT_OFFLINE");
     expect(cliSrc).not.toContain("acquireExclusiveOfflineLock");

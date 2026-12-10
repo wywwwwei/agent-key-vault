@@ -3,6 +3,8 @@ import {
   buildSanitizedProviderEnv,
   createScopedProviderHostClient,
   handleProviderHostRpc,
+  ProviderHostSupervisor,
+  redactProviderStderr,
 } from "../packages/vaultd/src/runtime";
 
 describe("Provider Host Isolation & Scoped Capability Enforcement (AR09)", () => {
@@ -59,5 +61,35 @@ describe("Provider Host Isolation & Scoped Capability Enforcement (AR09)", () =>
     );
     expect(forged.ok).toBe(false);
     expect(forged.error?.code).toBe("PROVIDER_CAPABILITY_UNAUTHORIZED");
+  });
+
+  it("transitions ProviderHostSupervisor to DEGRADED/STOPPED on repeated failures and redacts stderr", async () => {
+    expect(redactProviderStderr("err Bearer agt_secret_12345 ghp_1234567890abcd")).not.toContain(
+      "agt_secret_12345"
+    );
+
+    const supervisor = new ProviderHostSupervisor({
+      providerId: "t3-cloud",
+      maxCrashes: 2,
+      createClient: () =>
+        createScopedProviderHostClient(["provider.health", "t3.execute"], {
+          health: () => ({ spiMajor: 1, spiMinor: 1, conformanceVersion: "1.1" }),
+          failOp: () => {
+            throw new Error("Simulated provider crash");
+          },
+        }),
+    });
+
+    const hs = await supervisor.startAndHandshake();
+    expect(hs.spiMajor).toBe(1);
+    expect(supervisor.getState()).toBe("READY");
+
+    await expect(supervisor.invoke("t3.execute", "failOp")).rejects.toThrow(/crash/i);
+    expect(supervisor.getState()).toBe("DEGRADED");
+
+    await expect(supervisor.invoke("t3.execute", "failOp")).rejects.toThrow(/crash/i);
+    expect(supervisor.getState()).toBe("STOPPED");
+
+    await expect(supervisor.invoke("t3.execute", "failOp")).rejects.toThrow(/STOPPED/i);
   });
 });

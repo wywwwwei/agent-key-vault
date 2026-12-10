@@ -67,6 +67,19 @@ describe("Gateway <-> Authority Core Isolation & 0600 UDS Transport (AR02 / AR08
       expect(capsJson.authorityId).toBe("auth-uds-isolated");
       expect(capsJson.capabilities[0].placeholder).toBe("{{vault.uds_secret}}");
       expect(JSON.stringify(capsJson)).not.toContain("ghp_UdsIsolationTest_1234");
+
+      // Verify UDS rejects malformed frames and mismatched protocolVersion
+      const net = await import("node:net");
+      const badReply = await new Promise<string>((resolve) => {
+        const sock = net.createConnection(sockPath, () => {
+          sock.write(JSON.stringify({ protocolVersion: 99, id: "bad", kind: "auth" }) + "\n");
+        });
+        sock.once("data", (d) => {
+          sock.end();
+          resolve(String(d));
+        });
+      });
+      expect(badReply).toContain("UDS_PROTOCOL_MISMATCH");
     } finally {
       httpServer.close();
       await udsServer.close();

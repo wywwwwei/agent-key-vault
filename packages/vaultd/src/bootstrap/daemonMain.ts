@@ -9,6 +9,9 @@ import {
   createGatewayHandler,
   resolveDaemonServerTransport,
   resolveDefaultWebDistDir,
+  UdsCoreClient,
+  UdsCoreServer,
+  type CoreAuthorityPort,
 } from "../gateway";
 import {
   createFileAuthorityDatabase,
@@ -49,6 +52,7 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
     vaultFilePath: vaultPath,
   });
 
+  await runtime.durableStore.recover();
   await runtime.identity.load();
 
   const recovered = await runtime.audit.recoverDanglingIntents("vaultd:startup-recovery");
@@ -86,6 +90,15 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
     console.error(`[agent-vault-daemon] Generated Agent Token: ${agentToken}`);
   }
 
+  let gatewayCore: CoreAuthorityPort = runtime.coreTransport;
+  let udsServer: UdsCoreServer | null = null;
+  if (process.env.AGENT_VAULT_DISABLE_UDS !== "1" && process.platform !== "win32") {
+    const udsPath = `${vaultPath}.core.sock`;
+    udsServer = new UdsCoreServer(udsPath, runtime.coreTransport);
+    await udsServer.start();
+    gatewayCore = new UdsCoreClient(runtime.authorityId, udsPath);
+  }
+
   const allowedCorsOrigins = (process.env.AGENT_VAULT_CORS_ORIGINS || "")
     .split(",")
     .map((s) => s.trim())
@@ -101,7 +114,7 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
 
   const webDistDir = resolveDefaultWebDistDir();
   const handler = createGatewayHandler({
-    core: runtime.coreTransport,
+    core: gatewayCore,
     allowedCorsOrigins,
     webDistDir,
     loopbackAdminToken: adminToken,
@@ -119,17 +132,19 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
         });
 
   const discoveryPath = `${vaultPath}.vaultd.json`;
-  const cleanupDiscovery = () => {
+  const cleanup = () => {
     try {
       unlinkSync(discoveryPath);
     } catch {
       // ignore
     }
+    void udsServer?.close();
+    void runtime.durableStore.close?.();
   };
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
     server.once("error", (err) => {
-      cleanupDiscovery();
+      cleanup();
       rejectPromise(err);
     });
     server.listen(port, host, () => {
@@ -160,13 +175,13 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
     });
   });
 
-  server.on("close", cleanupDiscovery);
+  server.on("close", cleanup);
   process.once("SIGINT", () => {
-    cleanupDiscovery();
+    cleanup();
     process.exit(0);
   });
   process.once("SIGTERM", () => {
-    cleanupDiscovery();
+    cleanup();
     process.exit(0);
   });
 
