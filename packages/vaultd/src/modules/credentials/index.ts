@@ -84,6 +84,7 @@ export class CredentialsModule {
     credentialId: string;
     expectedRevision: number;
     nextProfileId: string;
+    storageRef?: import("@agent-key-vault/client-vaultd-api").CredentialStorageRef;
     materialRef?: string;
     syncedToT3n?: boolean;
   }): Promise<RedactedSecretView> {

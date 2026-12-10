@@ -3,7 +3,10 @@ import type { AuthorityKernel } from "../kernel/authorityKernel";
 import type { AuditModule } from "../modules/audit";
 import type { CredentialsModule } from "../modules/credentials";
 import type { LifecycleModule } from "../modules/lifecycle";
-import type { MigrationModule } from "../modules/migration";
+import {
+  buildRemoteEnvelopeForMigration,
+  type MigrationModule,
+} from "../modules/migration";
 import { summarizePolicy } from "../modules/policy";
 import type { ProfilesModule } from "../modules/profiles";
 
@@ -47,6 +50,18 @@ export async function migrateCredentialWorkflow(
         summarizePolicy: (rec) => summarizePolicy(rec.policy),
         verifyTargetReady: async (pid) => {
           await deps.profiles.verifyProfileReady(pid);
+        },
+        sealRemoteEnvelope: async ({ record, storeId, objectId, version }) => {
+          const dekKey = deps.lifecycle.requireUnlockedDek();
+          const signer = await deps.lifecycle.requireSigningIdentity();
+          return buildRemoteEnvelopeForMigration({
+            dekKey,
+            record,
+            storeId,
+            objectId,
+            version,
+            signingPrivateKey: signer.privateKey,
+          });
         },
         commitBinding: (bindingParams) => deps.credentials.updateBindingFenced(bindingParams),
         auditPort: deps.audit,

@@ -6,10 +6,14 @@ export const MIGRATIONS_STORAGE_KEY = "agent_key_vault_migrations_v1";
 export type MigrationStage =
   | "PLAN"
   | "DESTINATION_READY"
-  | "MATERIAL_PREPARED"
-  | "VERIFIED"
-  | "BINDING_SWITCHED"
-  | "COMPLETED"
+  | "READ_SOURCE_ENCRYPTED_ENVELOPE"
+  | "WRITE_DESTINATION_WITH_CAS"
+  | "VERIFY_AAD_MANIFEST_HASH_ETAG_VERSION"
+  | "BINDING_SWITCH_PREPARED"
+  | "ATOMIC_BINDING_SWITCH"
+  | "RETENTION_WINDOW"
+  | "REVOKE_SOURCE"
+  | "COMMIT"
   | "ROLLED_BACK";
 
 export interface MigrationPlanRecord {
@@ -17,18 +21,22 @@ export interface MigrationPlanRecord {
   credentialId: string;
   fromProfileId: string;
   toProfileId: string;
+  fencingToken: string;
+  retryCount: number;
   expectedBindingRevision: number;
   targetBindingRevision: number;
   stage: MigrationStage;
+  objectId?: string;
   materialRef?: string;
+  evidence?: Record<string, unknown>;
   error?: string;
   createdAtMs: number;
   updatedAtMs: number;
 }
 
 /**
- * Migration state owner: exclusively persists migration plans, stages,
- * and recovery state inside `AuthorityDatabase.migrationStore`.
+ * Migration state owner: exclusively persists migration Saga plans, stages,
+ * fencing tokens, and recovery state inside `AuthorityDatabase.migrationStore`.
  */
 export class MigrationRepository {
   private writeQueue: Promise<void> = Promise.resolve();

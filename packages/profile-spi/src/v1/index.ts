@@ -5,3 +5,4 @@ export * from "./result";
 export * from "./error";
 export * from "./provider";
 export * from "./ports";
+export * from "./protocol";

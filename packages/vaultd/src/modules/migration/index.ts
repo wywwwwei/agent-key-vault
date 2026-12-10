@@ -2,6 +2,7 @@ import type { VaultStorePort } from "@agent-key-vault/profile-spi";
 import type { KeyValueStore } from "../../infrastructure/storage";
 import type { AuthorityKernel } from "../../kernel/authorityKernel";
 import {
+  buildRemoteEnvelopeForMigration,
   MigrationCoordinator,
   type MigrateCredentialParams,
   type MigrateCredentialResult,
@@ -21,7 +22,12 @@ export type {
   MigrationPlanRecord,
   MigrationStage,
 };
-export { MigrationCoordinator, MigrationRepository, MIGRATIONS_STORAGE_KEY };
+export {
+  buildRemoteEnvelopeForMigration,
+  MigrationCoordinator,
+  MigrationRepository,
+  MIGRATIONS_STORAGE_KEY,
+};
 
 /**
  * Migration capability owner: Coordinated ciphertext material preparation/verification,

@@ -136,11 +136,16 @@ export async function importAesKeyFromRawBytes(rawKey: Uint8Array): Promise<Cryp
 
 export async function sealBytesWithAesGcm(
   key: CryptoKey,
-  plaintextBytes: Uint8Array
+  plaintextBytes: Uint8Array,
+  aad?: Uint8Array
 ): Promise<{ ciphertextB64: string; nonceB64: string }> {
   const nonce = randomBytes(12);
   const cipherBuffer = await getSubtle().encrypt(
-    { name: "AES-GCM", iv: toArrayBuffer(nonce) },
+    {
+      name: "AES-GCM",
+      iv: toArrayBuffer(nonce),
+      ...(aad ? { additionalData: toArrayBuffer(aad) } : {}),
+    },
     key,
     toArrayBuffer(plaintextBytes)
   );
@@ -153,7 +158,8 @@ export async function sealBytesWithAesGcm(
 export async function unsealBytesWithAesGcm(
   key: CryptoKey,
   ciphertextB64: string,
-  nonceB64: string
+  nonceB64: string,
+  aad?: Uint8Array
 ): Promise<Uint8Array> {
   const nonce = base64ToBytes(nonceB64);
   if (nonce.byteLength !== 12) {
@@ -161,7 +167,11 @@ export async function unsealBytesWithAesGcm(
   }
   const cipherBytes = base64ToBytes(ciphertextB64);
   const plainBuffer = await getSubtle().decrypt(
-    { name: "AES-GCM", iv: toArrayBuffer(nonce) },
+    {
+      name: "AES-GCM",
+      iv: toArrayBuffer(nonce),
+      ...(aad ? { additionalData: toArrayBuffer(aad) } : {}),
+    },
     key,
     toArrayBuffer(cipherBytes)
   );
@@ -170,19 +180,53 @@ export async function unsealBytesWithAesGcm(
 
 export async function sealWithAesGcm(
   key: CryptoKey,
-  plaintext: string
+  plaintext: string,
+  aad?: Uint8Array
 ): Promise<{ ciphertextB64: string; nonceB64: string }> {
   const encoded = new TextEncoder().encode(plaintext);
-  return sealBytesWithAesGcm(key, encoded);
+  return sealBytesWithAesGcm(key, encoded, aad);
 }
 
 export async function unsealWithAesGcm(
   key: CryptoKey,
   ciphertextB64: string,
-  nonceB64: string
+  nonceB64: string,
+  aad?: Uint8Array
 ): Promise<string> {
-  const plainBytes = await unsealBytesWithAesGcm(key, ciphertextB64, nonceB64);
+  const plainBytes = await unsealBytesWithAesGcm(key, ciphertextB64, nonceB64, aad);
   return new TextDecoder().decode(plainBytes);
+}
+
+export function buildRemoteEnvelopeAadBytes(params: {
+  credentialId: string;
+  version: number;
+  storeId: string;
+  objectId: string;
+}): Uint8Array {
+  return new TextEncoder().encode(
+    canonicalStringify({
+      credentialId: params.credentialId,
+      version: params.version,
+      storeId: params.storeId,
+      objectId: params.objectId,
+    })
+  );
+}
+
+export async function computeRemoteEnvelopeAadDigest(params: {
+  credentialId: string;
+  version: number;
+  storeId: string;
+  objectId: string;
+}): Promise<string> {
+  return sha256Hex(
+    canonicalStringify({
+      credentialId: params.credentialId,
+      version: params.version,
+      storeId: params.storeId,
+      objectId: params.objectId,
+    })
+  );
 }
 
 export async function wrapDekWithKek(

@@ -39,7 +39,7 @@ describe("RemoteCiphertextStoreProvider (A03 / A04 / P03 / W01..07)", () => {
         method: "GET",
         url: "https://api.github.com/user",
       })
-    ).rejects.toThrow(/Sealed ciphertext missing/i);
+    ).rejects.toThrow(/ciphertext envelope missing in remote storage/i);
 
     // Unconfigured provider reports DISCOVERED / not ready and fails closed
     const unconfigured = new RemoteCiphertextStoreProvider();

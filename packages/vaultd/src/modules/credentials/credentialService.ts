@@ -1,13 +1,15 @@
 import type {
   AddSecretInput,
+  CredentialPlacement,
   CredentialPolicy,
+  CredentialStorageRef,
   ExecutionMode,
   PlannerCapability,
   RedactedSecretView,
   ServiceKind,
 } from "@agent-key-vault/client-vaultd-api";
 import { sealWithAesGcm } from "../../infrastructure/cryptoPrimitives";
-import type { CredentialBindingV2, SealedSecretRecord } from "../../infrastructure/vaultTypes";
+import type { CredentialBindingV3, SealedSecretRecord } from "../../infrastructure/vaultTypes";
 import { CredentialRepository } from "./credentialRepository";
 
 export interface CredentialPolicyPort {
@@ -52,12 +54,52 @@ function toRedactedView(record: SealedSecretRecord): RedactedSecretView {
   return view;
 }
 
-function defaultPlacementForProfile(
-  profileId: string
-): CredentialBindingV2["placement"] {
+function defaultPlacementForProfile(profileId: string): CredentialPlacement {
   if (profileId === "t3-cloud") return "t3-strict";
   if (profileId === "remote-storage") return "remote-storage";
-  return "local-vault";
+  return "local";
+}
+
+function buildCredentialBindingV3(params: {
+  credentialId: string;
+  profileId: string;
+  bindingRevision: number;
+  nowMs: number;
+  createdAt?: string;
+  storageRef?: CredentialStorageRef;
+  materialHandle?: string;
+}): CredentialBindingV3 {
+  const isoNow = new Date(params.nowMs).toISOString();
+  const placement = defaultPlacementForProfile(params.profileId);
+  const storageProviderId =
+    params.profileId === "remote-storage" ? "remote-storage" : "local-vault";
+  const materialProviderId =
+    params.profileId === "t3-cloud" ? "t3-custody" : "local-custody";
+  const executionProviderId = params.profileId;
+
+  return {
+    profileId: params.profileId,
+    boundAtMs: params.nowMs,
+    bindingRevision: params.bindingRevision,
+    placement,
+    storageRef: params.storageRef ?? {
+      providerId: storageProviderId,
+      storeId: storageProviderId,
+      objectId: params.credentialId,
+      version: 1,
+      etag: `v1_${params.nowMs}`,
+    },
+    materialRef: {
+      providerId: materialProviderId,
+      handle: params.materialHandle || `custody://${params.credentialId}`,
+      version: 1,
+    },
+    executionRef: {
+      providerId: executionProviderId,
+    },
+    createdAt: params.createdAt ?? isoNow,
+    updatedAt: isoNow,
+  };
 }
 
 /**
@@ -146,13 +188,13 @@ export class CredentialService {
       policy,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
-      credentialBinding: {
+      credentialBinding: buildCredentialBindingV3({
+        credentialId: id,
         profileId: targetProfileId,
-        boundAtMs: nowMs,
         bindingRevision: 1,
-        placement: defaultPlacementForProfile(targetProfileId),
-        ...(materialRef ? { materialRef } : {}),
-      },
+        nowMs,
+        materialHandle: materialRef,
+      }),
       syncedToT3n,
     };
 
@@ -254,15 +296,21 @@ export class CredentialService {
       headerPrefix: record.headerPrefix,
       credentialBinding: record.credentialBinding
         ? {
+            ...buildCredentialBindingV3({
+              credentialId: record.id,
+              profileId: record.credentialBinding.profileId || "local-vault",
+              bindingRevision: record.credentialBinding.bindingRevision ?? 1,
+              nowMs: record.credentialBinding.boundAtMs ?? record.createdAtMs,
+            }),
             ...record.credentialBinding,
             bindingRevision: record.credentialBinding.bindingRevision ?? 1,
           }
-        : {
+        : buildCredentialBindingV3({
+            credentialId: record.id,
             profileId: "local-vault",
-            boundAtMs: record.createdAtMs,
             bindingRevision: 1,
-            placement: "local-vault",
-          },
+            nowMs: record.createdAtMs,
+          }),
     };
   }
 
@@ -275,21 +323,25 @@ export class CredentialService {
     credentialId: string;
     expectedRevision: number;
     nextProfileId: string;
+    storageRef?: CredentialStorageRef;
     materialRef?: string;
     syncedToT3n?: boolean;
   }): Promise<RedactedSecretView> {
     this.deps.requireUnlockedDek();
+    const existing = await this.deps.repository.findRequiredById(params.credentialId);
     const nowMs = Date.now();
     const updated = await this.deps.repository.updateBindingFenced({
       credentialId: params.credentialId,
       expectedRevision: params.expectedRevision,
-      nextBinding: {
+      nextBinding: buildCredentialBindingV3({
+        credentialId: params.credentialId,
         profileId: params.nextProfileId,
-        boundAtMs: nowMs,
         bindingRevision: params.expectedRevision + 1,
-        placement: defaultPlacementForProfile(params.nextProfileId),
-        ...(params.materialRef ? { materialRef: params.materialRef } : {}),
-      },
+        nowMs,
+        createdAt: existing.credentialBinding?.createdAt,
+        storageRef: params.storageRef,
+        materialHandle: params.materialRef,
+      }),
       syncedToT3n: params.syncedToT3n,
     });
     return toRedactedView(updated);

@@ -6,6 +6,7 @@ import {
   type ProfileHealth,
   type ProfileManifest,
   type ProfileProvider,
+  type RemoteEnvelopeV1,
   type SealedCiphertextRecord,
   type VaultStorePort,
 } from "@agent-key-vault/profile-spi";
@@ -19,11 +20,12 @@ export interface RemoteCiphertextStoreConfig {
 }
 
 /**
- * Pure In-Memory / Testable CAS Ciphertext Store implementing VaultStorePort.
- * Stores ONLY encrypted ciphertext records + etag; NEVER sees plaintext secrets or DEKs.
+ * Pure In-Memory / Testable CAS Ciphertext Store implementing `VaultStorePort` + `RemoteEnvelopeV1` (`AO-P0-05`).
+ * Keyed by opaque random `objectId` (never Credential Name/Policy); NEVER sees plaintext secrets or raw DEK.
  */
 export class MemoryCiphertextCasStore implements VaultStorePort {
   private readonly records = new Map<string, SealedCiphertextRecord>();
+  private readonly remoteEnvelopes = new Map<string, RemoteEnvelopeV1>();
   private healthy = true;
 
   setHealthy(healthy: boolean): void {
@@ -40,7 +42,11 @@ export class MemoryCiphertextCasStore implements VaultStorePort {
 
   async getEnvelope(credentialId: string): Promise<SealedCiphertextRecord | null> {
     if (!this.healthy) {
-      throw new ProfileSpiError("PROFILE_UNAVAILABLE", "remote-storage", "Remote ciphertext store unreachable");
+      throw new ProfileSpiError(
+        "PROFILE_UNAVAILABLE",
+        "remote-storage",
+        "Remote ciphertext store unreachable"
+      );
     }
     return this.records.get(credentialId) ?? null;
   }
@@ -50,7 +56,11 @@ export class MemoryCiphertextCasStore implements VaultStorePort {
     expectedEtag?: string
   ): Promise<SealedCiphertextRecord> {
     if (!this.healthy) {
-      throw new ProfileSpiError("PROFILE_UNAVAILABLE", "remote-storage", "Remote ciphertext store unreachable");
+      throw new ProfileSpiError(
+        "PROFILE_UNAVAILABLE",
+        "remote-storage",
+        "Remote ciphertext store unreachable"
+      );
     }
     const existing = this.records.get(record.credentialId);
     if (expectedEtag !== undefined && existing && existing.etag !== expectedEtag) {
@@ -71,14 +81,54 @@ export class MemoryCiphertextCasStore implements VaultStorePort {
   async deleteEnvelope(credentialId: string): Promise<void> {
     this.records.delete(credentialId);
   }
+
+  async getRemoteEnvelope(objectId: string): Promise<RemoteEnvelopeV1 | null> {
+    if (!this.healthy) {
+      throw new ProfileSpiError(
+        "PROFILE_UNAVAILABLE",
+        "remote-storage",
+        "Remote ciphertext store unreachable"
+      );
+    }
+    return this.remoteEnvelopes.get(objectId) ?? null;
+  }
+
+  async putRemoteEnvelope(
+    envelope: RemoteEnvelopeV1,
+    expectedEtag?: string
+  ): Promise<RemoteEnvelopeV1> {
+    if (!this.healthy) {
+      throw new ProfileSpiError(
+        "PROFILE_UNAVAILABLE",
+        "remote-storage",
+        "Remote ciphertext store unreachable"
+      );
+    }
+    const existing = this.remoteEnvelopes.get(envelope.objectId);
+    if (expectedEtag !== undefined && existing && existing.etag !== expectedEtag) {
+      throw new ProfileSpiError(
+        "MIGRATION_CONFLICT",
+        "remote-storage",
+        `CAS etag mismatch for remote object ${envelope.objectId}`
+      );
+    }
+    const saved: RemoteEnvelopeV1 = {
+      ...envelope,
+      etag: envelope.etag || `etag_v${envelope.version}_${Date.now().toString(36)}`,
+    };
+    this.remoteEnvelopes.set(envelope.objectId, saved);
+    return saved;
+  }
+
+  async deleteRemoteEnvelope(objectId: string): Promise<void> {
+    this.remoteEnvelopes.delete(objectId);
+  }
 }
 
 /**
- * Remote Ciphertext Store Provider (P03 / A03 / A04):
- * Replaces the deprecated delegated `remote-vaultd` proxy loop.
+ * Remote Ciphertext Store Provider (`AO-P0-05`):
  * Persists encrypted ciphertext envelopes + CAS tags remotely WITHOUT holding KEK/DEK
- * or decrypting secrets remotely; fails closed when store health fails or credential
- * ciphertext is missing.
+ * or decrypting secrets remotely; fails closed when store health fails or remote envelope is missing.
  */
 export class RemoteCiphertextStoreProvider implements ProfileProvider {
   readonly manifest: ProfileManifest;
@@ -124,22 +174,22 @@ export class RemoteCiphertextStoreProvider implements ProfileProvider {
       };
     }
     try {
-      const ping = await this.storePort.ping();
+      const pingRes = await this.storePort.ping();
       return {
         profileId: this.manifest.profileId,
-        lifecycleState: ping.ok ? "READY" : "CONNECTED",
-        ready: ping.ok,
+        lifecycleState: pingRes.ok ? "ACTIVATED" : "DEGRADED",
+        ready: pingRes.ok,
         attested: false,
-        reason: ping.reason,
+        reason: pingRes.ok ? undefined : pingRes.reason || "Remote ciphertext CAS unreachable",
         checkedAtMs: Date.now(),
       };
     } catch (err) {
       return {
         profileId: this.manifest.profileId,
-        lifecycleState: "DISCOVERED",
+        lifecycleState: "DEGRADED",
         ready: false,
         attested: false,
-        reason: err instanceof Error ? err.message : "Remote ciphertext store check failed",
+        reason: err instanceof Error ? err.message : "Remote ciphertext CAS health check failed",
         checkedAtMs: Date.now(),
       };
     }
@@ -150,22 +200,40 @@ export class RemoteCiphertextStoreProvider implements ProfileProvider {
       throw new ProfileSpiError(
         "PROFILE_UNAVAILABLE",
         this.manifest.profileId,
-        "Remote ciphertext store is not configured; refusing silent fallback to Local."
+        "Remote ciphertext store is not configured; refusing fallback to Local"
       );
     }
-    const sealed = await this.storePort.getEnvelope(req.credential.credentialId);
-    if (!sealed) {
+    const pingRes = await this.storePort.ping();
+    if (!pingRes.ok) {
       throw new ProfileSpiError(
-        "MATERIAL_UNAVAILABLE",
+        "PROFILE_UNAVAILABLE",
         this.manifest.profileId,
-        `Sealed ciphertext missing from remote-storage for credential "${req.credential.credentialId}"`
+        pingRes.reason || "Remote ciphertext store unreachable; refusing fallback to Local"
       );
+    }
+    if (!req.dryRun) {
+      let verifiedPresent = false;
+      if (req.credential.storageRef?.objectId && this.storePort.getRemoteEnvelope) {
+        const remoteEnv = await this.storePort.getRemoteEnvelope(req.credential.storageRef.objectId);
+        verifiedPresent = Boolean(remoteEnv);
+      }
+      if (!verifiedPresent) {
+        const legacyEnv = await this.storePort.getEnvelope(req.credential.credentialId);
+        verifiedPresent = Boolean(legacyEnv);
+      }
+      if (!verifiedPresent) {
+        throw new ProfileSpiError(
+          "PROFILE_UNAVAILABLE",
+          this.manifest.profileId,
+          `Credential "${req.credential.credentialId}" ciphertext envelope missing in remote storage; refusing fallback to Local`
+        );
+      }
     }
     if (!this.executeWithLocalAuthority) {
       throw new ProfileSpiError(
         "PROFILE_UNAVAILABLE",
         this.manifest.profileId,
-        "Authority execution transport not attached to remote-storage provider"
+        "Local execution authority callback is missing for remote-storage profile"
       );
     }
     const res = await this.executeWithLocalAuthority(req);
@@ -174,8 +242,9 @@ export class RemoteCiphertextStoreProvider implements ProfileProvider {
       evidence: {
         ...res.evidence,
         effectiveProfileId: this.manifest.profileId,
-        executionMode: "local-vault",
-        attested: false,
+        storageProviderId: this.manifest.profileId,
+        materialProviderId: req.credential.materialRef?.providerId ?? "local-custody",
+        executionProviderId: req.credential.executionRef?.providerId ?? "local-vault",
       },
     };
   }

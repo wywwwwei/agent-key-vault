@@ -6,7 +6,10 @@ export type ProfileLifecycleState =
   | "AUTHENTICATED"
   | "ATTESTED"
   | "READY"
-  | "ACTIVATED";
+  | "ACTIVATED"
+  | "DEGRADED"
+  | "DRAINING"
+  | "STOPPED";
 
 export interface ProfileManifest {
   profileId: string;

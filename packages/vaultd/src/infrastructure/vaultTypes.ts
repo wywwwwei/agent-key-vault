@@ -1,7 +1,11 @@
 import type {
   AuditEntry,
   CredentialBindingView,
+  CredentialExecutionRef,
+  CredentialMaterialRef,
+  CredentialPlacement,
   CredentialPolicy,
+  CredentialStorageRef,
   KdfAlgorithm,
   ServiceKind,
 } from "@agent-key-vault/client-vaultd-api";
@@ -36,13 +40,20 @@ export interface KdfConfig {
   };
 }
 
-export interface CredentialBindingV2 extends CredentialBindingView {
+export interface CredentialBindingV3 extends CredentialBindingView {
   profileId: string;
   boundAtMs: number;
   bindingRevision: number;
-  materialRef?: string;
-  placement?: "local-vault" | "remote-storage" | "t3-strict";
+  storageRef?: CredentialStorageRef;
+  materialRef?: CredentialMaterialRef;
+  executionRef?: CredentialExecutionRef;
+  placement?: CredentialPlacement;
+  createdAt?: string;
+  updatedAt?: string;
 }
+
+/** Backward-compatible alias for CredentialBindingV3 */
+export type CredentialBindingV2 = CredentialBindingV3;
 
 export interface SealedSecretRecord {
   id: string;

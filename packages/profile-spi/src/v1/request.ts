@@ -9,6 +9,21 @@ export interface CredentialReference {
   headerPrefix: string;
   /** Material handle or sealed reference resolved strictly inside the bound Profile */
   materialHandle?: string;
+  storageRef?: {
+    providerId: string;
+    storeId: string;
+    objectId: string;
+    version: number;
+    etag: string;
+  };
+  materialRef?: {
+    providerId: string;
+    handle: string;
+    version: number;
+  };
+  executionRef?: {
+    providerId: string;
+  };
 }
 
 export interface DelegationContext {

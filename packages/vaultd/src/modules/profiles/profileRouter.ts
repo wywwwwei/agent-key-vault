@@ -43,7 +43,15 @@ export class ProfileRouter {
   resolveForCredential(
     record: Pick<SealedSecretRecord, "id" | "credentialBinding">
   ): ProfileProvider {
-    const profileId = record.credentialBinding?.profileId || "local-vault";
+    const binding = record.credentialBinding;
+    const profileId = binding?.executionRef?.providerId || binding?.profileId || "local-vault";
+    if (binding?.executionRef && binding.profileId && binding.executionRef.providerId !== binding.profileId) {
+      throw new ProfileSpiError(
+        "PROFILE_UNAVAILABLE",
+        profileId,
+        `Credential "${record.id}" binding mismatch: executionRef (${binding.executionRef.providerId}) != profileId (${binding.profileId})`
+      );
+    }
     const provider = this.registry.get(profileId);
     if (!provider) {
       throw new ProfileSpiError(

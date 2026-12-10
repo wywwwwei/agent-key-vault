@@ -20,6 +20,9 @@ export interface ProfileEvidence {
     | "t3-hardware-tee";
   attested: boolean;
   attestationIdentity?: string;
+  storageProviderId?: string;
+  materialProviderId?: string;
+  executionProviderId?: string;
   delegationHopCount?: number;
   outcome?: ExecutionOutcome;
   sent?: boolean;

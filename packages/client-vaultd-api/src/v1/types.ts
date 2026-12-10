@@ -51,10 +51,36 @@ export interface CredentialPolicy {
   expiresAtMs?: number;
 }
 
+export interface CredentialStorageRef {
+  providerId: string;
+  storeId: string;
+  objectId: string;
+  version: number;
+  etag: string;
+}
+
+export interface CredentialMaterialRef {
+  providerId: string;
+  handle: string;
+  version: number;
+}
+
+export interface CredentialExecutionRef {
+  providerId: string;
+}
+
+export type CredentialPlacement = "local" | "remote-storage" | "t3-assisted" | "t3-strict";
+
 export interface CredentialBindingView {
   profileId: string;
   boundAtMs: number;
   bindingRevision?: number;
+  storageRef?: CredentialStorageRef;
+  materialRef?: CredentialMaterialRef;
+  executionRef?: CredentialExecutionRef;
+  placement?: CredentialPlacement;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface RedactedSecretView {
@@ -134,6 +160,9 @@ export interface AuditEntry {
   intentSeq?: number;
   requestedProvider?: ExecutionMode;
   effectiveProvider?: ExecutionMode;
+  storageProviderId?: string;
+  materialProviderId?: string;
+  executionProviderId?: string;
   attestationIdentity?: string;
   callerMetadata?: string;
   statusCode?: number;
@@ -213,6 +242,9 @@ export interface EnclaveHttpResponse {
     executionMode: ExecutionMode;
     attested: boolean;
     attestationIdentity?: string;
+    storageProviderId?: string;
+    materialProviderId?: string;
+    executionProviderId?: string;
   };
 }
 
