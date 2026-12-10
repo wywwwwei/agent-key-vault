@@ -8,10 +8,28 @@ import {
   type AppendAuditParams,
   type AuditLedgerAdapter,
 } from "./auditLedger";
+import {
+  AuditCheckpointStore,
+  type CheckpointCompareResult,
+  type ExternalAuditCheckpoint,
+} from "./auditCheckpoint";
+import { AuditOutboxConsumer } from "./auditOutbox";
 import { AuditRepository, type AuditCheckpoint } from "./auditRepository";
 
-export type { AppendAuditParams, AuditCheckpoint, AuditLedgerAdapter };
-export { AuditLedger, AuditRepository, GENESIS_HASH };
+export type {
+  AppendAuditParams,
+  AuditCheckpoint,
+  AuditLedgerAdapter,
+  CheckpointCompareResult,
+  ExternalAuditCheckpoint,
+};
+export {
+  AuditCheckpointStore,
+  AuditLedger,
+  AuditOutboxConsumer,
+  AuditRepository,
+  GENESIS_HASH,
+};
 
 export interface AuditPageQuery {
   cursor?: string;
