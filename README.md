@@ -17,8 +17,8 @@ AI Agents need to call third-party APIs and internal services—but placing raw 
    - AI Agents and MCP `vault_list_capabilities` receive **only** `{{vault.*}}` placeholders, `last4` character tails, and policy summaries—never raw secrets.
    - `scrubResponseForAgent()` (`responseScrubber.ts`) strips raw, JSON-escaped, URL-encoded, and Base64/Base64url secret variants plus common token patterns from upstream HTTP responses before returning text to the Agent *(defense-in-depth layer, not the core security boundary)*.
 3. **Authoritative `vaultd` Kernel & Per-Credential Profiles**:
-   - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, stored in `~/.agent-key-vault/vault.json` and executed inside `vaultd` (`AuthorityKernel` + single-use `ExecutionPermit`). *Not a hardware TEE.*
-   - **`remote-storage` (Ciphertext CAS Store)**: Optional remote encrypted envelope store (`RemoteCiphertextStoreProvider`) storing ONLY ciphertext + CAS `etag`—never holding KEK/DEK or unsealing secrets remotely.
+   - **`local-vault` (Default)**: Local software vault (AES-256-GCM + ECDSA P-256) with zero external dependencies, persisted via `FileAuthorityStore` (Snapshot + SHA-256 binary WAL + `0700`/`0600` `authority.lock`) alongside `~/.agent-key-vault/vault.json`, with Gateway and Authority Core isolated over a `0600` Unix Domain Socket by default (`AuthorityKernel` + single-use `ExecutionPermit` + `CredentialBindingV3`). *Not a hardware TEE.*
+   - **`remote-storage` (Ciphertext CAS Store)**: Optional remote encrypted envelope store (`RemoteCiphertextStoreProvider`) storing ONLY AAD-bound `RemoteEnvelopeV1` ciphertext + CAS `etag`—never holding KEK/DEK or unsealing secrets remotely, and refusing silent fallback to Local ciphertext.
    - **`t3-remote-unattested` / `t3-hardware-tee` (`t3-cloud` via lazy-loaded `@terminal3/t3n-sdk`)**: Connects to a Terminal 3 node (`testnet` / `sandbox` / `production`). Labeled as **TEE** (`t3-hardware-tee`) **only** when a pinned `TrustAnchor` is present and hardware attestation verification (`verifyDkgAttestation` / attested `T3nClient.handshake()`) succeeds; otherwise labeled `Terminal 3 Provider (Attestation not verified · Fail Closed)`.
    - **Self-Hosted Isolated `vaultd`**: Standalone HTTP/HTTPS/Docker daemon (`dist/daemon/server.mjs`) running on loopback or a separate container, LAN host, or cloud server with Admin/Agent role-separated Bearer tokens (`POST /v1/ui/session` short-lived UI sessions; no `sessionStorage` token persistence).
 4. **Hash-Chained & Signed Audit Log (`vault.json.audit.json`)**: Every vault change, allowed request, policy denial, and migration is appended to a separated **SHA-256** hash chain (`prevHash → entryHash`) signed with **ECDSA P-256** (guaranteeing single terminal per `intentSeq` across `REQUEST_INTENT` → `REQUEST_STARTED` → `COMPLETED` / `FAILED` / `DENIED` / `UNKNOWN`, plus startup recovery and cursor pagination). Detects corruption, truncation, and naive unsigned edits (and full-chain forgery when compared against externally exported JSON proofs).
@@ -96,8 +96,8 @@ Then pick the scenario you need:
 | :--- | :--- | :--- |
 | **1. Authoritative Daemon + Web Control Plane + MCP** *(Most Common)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | Starts `vaultd` (`http://127.0.0.1:8787`) serving the Thin Web Control Plane and authoritative vault runtime, plus builds `dist/mcp/server.mjs` for your IDE MCP config. |
 | **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP/HTTPS proxy daemon (`dist/daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
-| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`)** | `npm run build:cli`<br/>`node dist/cli/vault.mjs status` | Manages vault lock state, master password, and DEK rotation via `vaultd` (fails closed if `vaultd` is stopped unless `--offline` is passed). |
-| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, boundary & capability coverage checks (`check:arch`), 65 Vitest tests, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
+| **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`/`migrate`)** | `npm run build:cli`<br/>`node dist/cli/vault.mjs status` | Manages vault lock state, diagnostics (`doctor`), master password, DEK rotation, and profile migrations via `vaultd` (fails closed if `vaultd` is unreachable). |
+| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, boundary & bidirectional capability coverage checks (`check:arch`), 77 Vitest tests across 26 files, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
 
 ---
 
@@ -134,23 +134,26 @@ This outputs `dist/mcp/server.mjs`. Add it to your MCP client configuration (e.g
   }
 }
 ```
-> **Optional — Password-protected MCP, Remote Proxy, Offline Mode & Terminal 3**: Normal mode requires a running `vaultd` (auto-discovered via `${vaultPath}.vaultd.json` or `AGENT_VAULT_REMOTE_URL` + `AGENT_VAULT_REMOTE_TOKEN`) and fails closed if unreachable. Only set `AGENT_VAULT_OFFLINE=1` explicitly when `vaultd` is stopped (with `AGENT_VAULT_PASSWORD` if using Master Password mode). To connect to Terminal 3, pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env`.
+> **Optional — Remote Proxy & Terminal 3**: MCP connects strictly to a running `vaultd` authority (auto-discovered via `${vaultPath}.vaultd.json` or configured via `AGENT_VAULT_REMOTE_URL` + `AGENT_VAULT_REMOTE_TOKEN`) and fails closed if unreachable (offline mode is retired). To connect to Terminal 3, pass `T3N_ENV=testnet`, `T3N_ETH_KEY=0x...`, and optionally `T3N_ORG_DID=did:t3n:...` in `env`.
 
 #### MCP Tools Provided
 - `vault_list_capabilities`: Returns credential IDs, `{{vault.*}}` placeholders, allowed hosts, path prefixes, and policy summaries (no plaintext).
 - `vault_http_request`: Executes an outbound HTTPS request after enforcing Read-Only / No-Delete and Egress Allowlist checks, scrubs echoed secrets, and records a signed audit entry bound to the authenticated token `ActorContext`.
 - `vault_audit_recent`: Queries caller-scoped audit entries via `/v1/audit/self` (Agent tokens only see their own session/actor records; full Admin audit & ledger verification remain restricted to Admin tokens).
 
-### 3. Vault CLI (`lock`, `unlock`, `passwd`, `rotate-dek`)
+### 3. Vault CLI (`lock`, `unlock`, `passwd`, `rotate-dek`, `migrate`, `doctor`)
 Build and run the Vault CLI (`dist/cli/vault.mjs`):
 ```bash
 npm run build:cli
 node dist/cli/vault.mjs status
+node dist/cli/vault.mjs doctor            # Inspect Authority ID, active profile, and provider health
 node dist/cli/vault.mjs init              # Uses OS Keychain if available, or --password
 node dist/cli/vault.mjs unlock
 node dist/cli/vault.mjs lock
 node dist/cli/vault.mjs passwd            # Change master password (re-wraps DEK only)
 node dist/cli/vault.mjs rotate-dek        # Rotate DEK & re-encrypt all secrets with fresh nonces
+node dist/cli/vault.mjs profiles          # List registered profiles and defaultProfileId
+node dist/cli/vault.mjs migrate <id> <profileId>  # Fenced Saga migration across storage profiles
 ```
 
 ### 4. Connecting to Remote `vaultd` Instances
