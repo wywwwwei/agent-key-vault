@@ -13,15 +13,13 @@ import {
   Terminal,
 } from "lucide-react";
 import type { AuthorityStatusView, VaultLockStatus } from "@agent-key-vault/client-vaultd-api";
-import { UI_MESSAGES, type UiLocale } from "../i18n/messages";
+import { useI18n } from "../i18n";
 
 export type ActiveTab = "vault" | "audit";
 
 interface TopBarProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
-  locale: UiLocale;
-  onToggleLocale: () => void;
   backendStatus: AuthorityStatusView;
   lockStatus: VaultLockStatus;
   daemonConnected: boolean;
@@ -39,8 +37,6 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onSelectTab,
-  locale,
-  onToggleLocale,
   backendStatus,
   lockStatus,
   daemonConnected,
@@ -54,19 +50,19 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenSecurityModal,
   onLockVault,
 }) => {
-  const t = UI_MESSAGES[locale];
+  const { t, toggleLocale } = useI18n();
   const isConnected = daemonConnected && backendStatus.connected;
   const isT3 = isConnected && backendStatus.kind === "t3-cloud";
   const isAttestedTee = isT3 && backendStatus.hardwareTeeAttested;
 
-  // UI-P0-07: Never claim "TEE" unless hardware attestation was explicitly verified
+  // UI-P0-07 / CP04: Never claim "TEE" unless hardware attestation was explicitly verified
   const providerPillLabel = !isConnected
-    ? "Disconnected"
+    ? t("status.disconnected")
     : isAttestedTee
-    ? "T3 Hardware TEE Verified"
+    ? t("profiles.t3.verified")
     : isT3
-    ? "T3 (Attestation not verified)"
-    : `Default: ${defaultProfileId}`;
+    ? t("profiles.t3.unverified")
+    : `${defaultProfileId}`;
 
   return (
     <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-30">
@@ -78,14 +74,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-semibold text-base sm:text-lg tracking-tight text-slate-100">
-                {t.appName}
+                {t("app.name")}
               </span>
               <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                {t.badge}
+                {t("app.badge")}
               </span>
             </div>
             <p className="text-xs sm:text-sm text-slate-400 truncate max-w-2xl">
-              {t.subtitle}
+              {t("app.subtitle")}
             </p>
           </div>
         </div>
@@ -93,12 +89,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={onToggleLocale}
+            onClick={toggleLocale}
             aria-label="Toggle language"
             className="min-h-[40px] inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500 transition-colors"
           >
             <Languages className="w-3.5 h-3.5 text-slate-400" />
-            <span>{t.langToggle}</span>
+            <span>{t("nav.langToggle")}</span>
           </button>
 
           {daemonConnected && lockStatus.initialized && !lockStatus.locked && (
@@ -111,7 +107,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 title="Change Master Password, Rotate DEK, Idle Auto-Lock"
               >
                 <Settings className="w-3.5 h-3.5 text-slate-400" />
-                <span>{t.btnKeys}</span>
+                <span>{t("nav.btnKeys")}</span>
               </button>
 
               <button
@@ -126,7 +122,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ) : (
                   <Lock className="w-3.5 h-3.5" />
                 )}
-                <span>{locking ? t.btnLocking : t.btnLock}</span>
+                <span>{locking ? t("nav.btnLocking") : t("nav.btnLock")}</span>
               </button>
             </>
           )}
@@ -138,7 +134,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="min-h-[40px] inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border bg-slate-900 border-slate-700 text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors disabled:opacity-50"
           >
             <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-            <span>{t.btnMcp}</span>
+            <span>{t("nav.btnMcp")}</span>
           </button>
 
           <button
@@ -195,7 +191,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <KeyRound className="w-4 h-4" />
-            <span>{t.tabCredentials}</span>
+            <span>{t("nav.tabCredentials")}</span>
             <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
               {secretCount}
             </span>
@@ -213,13 +209,13 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <FileCheck2 className="w-4 h-4" />
-            <span>{t.tabAudit}</span>
+            <span>{t("nav.tabAudit")}</span>
             <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
               {auditCount}
             </span>
             {deniedCount > 0 && (
               <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                {deniedCount} {t.blockedBadge}
+                {deniedCount} {t("nav.blockedBadge")}
               </span>
             )}
           </button>

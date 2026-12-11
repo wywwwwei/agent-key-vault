@@ -45,6 +45,9 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
   } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [tampering, setTampering] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const filtered = entries
     .filter((e) => (filter === "ALL" ? true : e.verdict === filter))
@@ -53,8 +56,11 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    setActionError(null);
     try {
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to refresh audit log.");
     } finally {
       setRefreshing(false);
     }
@@ -62,23 +68,46 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
 
   const handleLoadMore = async () => {
     setLoadingMore(true);
+    setActionError(null);
     try {
       await onLoadMore();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to load older entries.");
     } finally {
       setLoadingMore(false);
     }
   };
 
   const handleVerify = async () => {
+    if (verifying) return;
+    setVerifyReport(null);
     setTamperReport(null);
-    const res = await onVerifyChain();
-    setVerifyReport(res);
+    setActionError(null);
+    setVerifying(true);
+    try {
+      const res = await onVerifyChain();
+      setVerifyReport(res);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Audit chain verification failed.");
+    } finally {
+      setVerifying(false);
+    }
   };
 
   const handleTamperTest = async () => {
+    if (tampering) return;
     setVerifyReport(null);
-    const res = await onSimulateTamper();
-    setTamperReport(res);
+    setTamperReport(null);
+    setActionError(null);
+    setTampering(true);
+    try {
+      const res = await onSimulateTamper();
+      setTamperReport(res);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Tamper detection simulation failed.");
+    } finally {
+      setTampering(false);
+    }
   };
 
   const handleExportProof = () => {
@@ -168,9 +197,9 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
         </div>
       </div>
 
-      {auditError && (
+      {(auditError || actionError) && (
         <div className="rounded-lg px-3.5 py-2.5 border bg-rose-500/10 border-rose-500/40 text-rose-200 text-xs sm:text-sm">
-          Audit Query Error: {auditError}
+          Audit Action Error: {actionError ?? auditError}
         </div>
       )}
 

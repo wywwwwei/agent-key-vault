@@ -30,66 +30,84 @@ export const Dialog: React.FC<DialogProps> = ({
   const titleId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const resetRef = useRef(onResetSensitiveState);
   resetRef.current = onResetSensitiveState;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const preventCloseRef = useRef(preventClose);
+  preventCloseRef.current = preventClose;
 
+  // CP03: Auto-focus and capture restore target ONLY on closed -> open transition
   useEffect(() => {
     if (!open) {
-      resetRef.current?.();
-      if (previousFocusRef.current && typeof previousFocusRef.current.focus === "function") {
-        previousFocusRef.current.focus();
-        previousFocusRef.current = null;
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        resetRef.current?.();
+        if (previousFocusRef.current && typeof previousFocusRef.current.focus === "function") {
+          previousFocusRef.current.focus();
+          previousFocusRef.current = null;
+        }
       }
       return;
     }
 
-    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      previousFocusRef.current = document.activeElement as HTMLElement | null;
 
-    const frame = requestAnimationFrame(() => {
-      const root = containerRef.current;
-      if (!root) return;
-      const firstInput = root.querySelector<HTMLElement>(
-        "input:not([disabled]), select:not([disabled]), textarea:not([disabled])"
-      );
-      const fallback = root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-      (firstInput ?? fallback ?? root).focus();
-    });
+      const frame = requestAnimationFrame(() => {
+        const root = containerRef.current;
+        if (!root) return;
+        const firstInput = root.querySelector<HTMLElement>(
+          "input:not([disabled]), select:not([disabled]), textarea:not([disabled])"
+        );
+        const fallback = root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+        (firstInput ?? fallback ?? root).focus();
+      });
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (!preventClose) {
-          e.preventDefault();
-          resetRef.current?.();
-          onClose();
-        }
-        return;
-      }
-
-      if (e.key === "Tab" && containerRef.current) {
-        const focusables = Array.from(
-          containerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey) {
-          if (document.activeElement === first || !containerRef.current.contains(document.activeElement)) {
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          if (!preventCloseRef.current) {
             e.preventDefault();
-            last.focus();
+            resetRef.current?.();
+            onCloseRef.current();
           }
-        } else if (document.activeElement === last || !containerRef.current.contains(document.activeElement)) {
-          e.preventDefault();
-          first.focus();
+          return;
         }
-      }
-    };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, preventClose, onClose]);
+        if (e.key === "Tab" && containerRef.current) {
+          const focusables = Array.from(
+            containerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+          ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey) {
+            if (
+              document.activeElement === first ||
+              !containerRef.current.contains(document.activeElement)
+            ) {
+              e.preventDefault();
+              last.focus();
+            }
+          } else if (
+            document.activeElement === last ||
+            !containerRef.current.contains(document.activeElement)
+          ) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      };
+
+      window.addEventListener("keydown", handleKeyDown);
+      return () => {
+        cancelAnimationFrame(frame);
+        window.removeEventListener("keydown", handleKeyDown);
+      };
+    }
+  }, [open]);
 
   // Ensure unmount also wipes sensitive state
   useEffect(() => {

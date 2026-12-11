@@ -1,17 +1,21 @@
-import React, { useCallback, useId, useState } from "react";
+import React, { useCallback, useEffect, useId, useState } from "react";
 import { Eye, EyeOff, Lock, Shield } from "lucide-react";
 import {
   defaultPolicyForService,
   slugifyPlaceholder,
   type AddSecretInput,
   type CredentialPolicy,
+  type ProfileStateView,
   type ServiceKind,
 } from "@agent-key-vault/client-vaultd-api";
+import { useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
 
 interface AddCredentialModalProps {
   open: boolean;
   onClose: () => void;
+  profiles?: ProfileStateView[];
+  defaultProfileId?: string;
   onSubmit: (input: AddSecretInput) => Promise<void>;
 }
 
@@ -68,8 +72,11 @@ const SERVICE_PRESETS: Array<{
 export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
   open,
   onClose,
+  profiles = [],
+  defaultProfileId = "local-vault",
   onSubmit,
 }) => {
+  const { t } = useI18n();
   const formId = useId();
   const [service, setService] = useState<ServiceKind>("custom");
   const [name, setName] = useState("Service API Key");
@@ -77,6 +84,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
   const [showSecret, setShowSecret] = useState(false);
   const [headerName, setHeaderName] = useState("Authorization");
   const [headerPrefix, setHeaderPrefix] = useState("Bearer ");
+  const [selectedProfileId, setSelectedProfileId] = useState(defaultProfileId);
   const [policy, setPolicy] = useState<CredentialPolicy>(() =>
     defaultPolicyForService("custom")
   );
@@ -84,6 +92,12 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
   const [prefixesText, setPrefixesText] = useState("/v1/");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedProfileId(defaultProfileId || "local-vault");
+    }
+  }, [open, defaultProfileId]);
 
   const resetSensitiveState = useCallback(() => {
     setSecretValue("");
@@ -122,6 +136,16 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
       .map((p) => p.trim())
       .filter(Boolean);
 
+    const selectedProfile = profiles.find((p) => p.manifest.profileId === selectedProfileId);
+    if (selectedProfile && !selectedProfile.health.ready) {
+      setError(
+        t("profiles.default.notReady", {
+          reason: selectedProfile.health.reason || selectedProfile.health.lifecycleState,
+        })
+      );
+      return;
+    }
+
     setSaving(true);
     try {
       await onSubmit({
@@ -130,6 +154,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
         secretValue,
         headerName,
         headerPrefix,
+        profileId: selectedProfileId,
         policy: {
           ...policy,
           allowedHosts,
@@ -154,7 +179,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
       onClose={onClose}
       preventClose={saving}
       onResetSensitiveState={resetSensitiveState}
-      title="Seal Credential into Vault"
+      title={t("credentials.addTitle")}
       icon={<Lock className="w-4 h-4 text-emerald-400 shrink-0" />}
     >
       <form onSubmit={handleSave} className="space-y-4">
@@ -360,6 +385,35 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
           </div>
         </div>
 
+        {profiles.length > 0 && (
+          <div>
+            <label htmlFor={`${formId}-profile`} className="block text-xs text-slate-400 mb-1">
+              {t("credentials.placementLabel")}
+            </label>
+            <select
+              id={`${formId}-profile`}
+              value={selectedProfileId}
+              onChange={(e) => setSelectedProfileId(e.target.value)}
+              className="w-full min-h-[40px] rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+            >
+              {profiles.map((p) => (
+                <option
+                  key={p.manifest.profileId}
+                  value={p.manifest.profileId}
+                  disabled={!p.health.ready}
+                >
+                  {p.manifest.displayName} ({p.manifest.profileId})
+                  {!p.health.ready
+                    ? ` — ${p.health.reason || p.health.lifecycleState}`
+                    : p.manifest.profileId === defaultProfileId
+                    ? " ★"
+                    : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {error && (
           <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
             {error}
@@ -376,14 +430,14 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
             }}
             className="min-h-[44px] text-xs px-4 py-2 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
           >
-            Cancel
+            {t("credentials.cancelBtn")}
           </button>
           <button
             type="submit"
             disabled={saving}
             className="min-h-[44px] text-xs px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 disabled:opacity-50"
           >
-            {saving ? "Sealing..." : "Encrypt & Store in Vault"}
+            {saving ? t("credentials.savingBtn") : t("credentials.saveBtn")}
           </button>
         </div>
       </form>

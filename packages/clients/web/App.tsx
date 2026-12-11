@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { RedactedSecretView } from "@agent-key-vault/client-vaultd-api";
 import { AddCredentialModal } from "./components/AddCredentialModal";
@@ -6,20 +6,22 @@ import { AuditLogPanel } from "./components/AuditLogPanel";
 import { DaemonConnectGate } from "./components/DaemonConnectGate";
 import { McpSetupModal } from "./components/McpSetupModal";
 import { PolicyTestModal } from "./components/PolicyTestModal";
-import { ProfileBindingModal } from "./components/ProfileBindingModal";
+import { ProfileBindingModal, type ModalSection } from "./components/ProfileBindingModal";
 import { ToastRegion, type ToastItem } from "./components/ToastRegion";
 import { ActiveTab, TopBar } from "./components/TopBar";
 import { VaultLockGate } from "./components/VaultLockGate";
 import { VaultPanel } from "./components/VaultPanel";
 import { VaultSecurityModal } from "./components/VaultSecurityModal";
 import { useVaultController } from "./hooks/useVaultController";
-import type { UiLocale } from "./i18n/messages";
+import { useI18n } from "./i18n";
 
 export const App: React.FC = () => {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<ActiveTab>("vault");
-  const [locale, setLocale] = useState<UiLocale>("en");
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [profilesModalOpen, setProfilesModalOpen] = useState(false);
+  const [profilesModalSection, setProfilesModalSection] = useState<ModalSection>("profiles");
+  const [migrationCredId, setMigrationCredId] = useState<string | null>(null);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [testingSecret, setTestingSecret] = useState<RedactedSecretView | null>(null);
@@ -39,6 +41,7 @@ export const App: React.FC = () => {
     daemonConnected,
     hasLoopbackToken,
     bootstrapping,
+    securityEpoch,
     secrets,
     auditEntries,
     auditTotalCount,
@@ -78,6 +81,16 @@ export const App: React.FC = () => {
     getMcpSetup,
   } = useVaultController();
 
+  // CP01 / CP08: Close and reset all sensitive dialogs on external lock, session revocation, or authority switch
+  useEffect(() => {
+    if (securityEpoch === 0) return;
+    setAddModalOpen(false);
+    setSecurityModalOpen(false);
+    setProfilesModalOpen(false);
+    setMigrationCredId(null);
+    setTestingSecret(null);
+  }, [securityEpoch]);
+
   const handleLock = async () => {
     if (locking) return;
     setLocking(true);
@@ -87,10 +100,11 @@ export const App: React.FC = () => {
       setSecurityModalOpen(false);
       setAddModalOpen(false);
       setProfilesModalOpen(false);
+      setMigrationCredId(null);
       setTestingSecret(null);
-      pushToast("info", "Vault locked cleanly and active execution permits revoked.");
+      pushToast("info", t("app.toast.locked"));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Authority refused or failed lock request.";
+      const msg = err instanceof Error ? err.message : t("app.toast.lockFailed");
       setLockError(msg);
       pushToast("error", msg);
     } finally {
@@ -105,8 +119,6 @@ export const App: React.FC = () => {
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        locale={locale}
-        onToggleLocale={() => setLocale((l) => (l === "en" ? "zh" : "en"))}
         backendStatus={backendStatus}
         lockStatus={lockStatus}
         daemonConnected={daemonConnected}
@@ -115,7 +127,11 @@ export const App: React.FC = () => {
         secretCount={secrets.length}
         auditCount={auditTotalCount || auditEntries.length}
         deniedCount={deniedCount}
-        onOpenProfilesModal={() => setProfilesModalOpen(true)}
+        onOpenProfilesModal={() => {
+          setProfilesModalSection("profiles");
+          setMigrationCredId(null);
+          setProfilesModalOpen(true);
+        }}
         onOpenMcpModal={() => setMcpModalOpen(true)}
         onOpenSecurityModal={() => setSecurityModalOpen(true)}
         onLockVault={() => void handleLock()}
@@ -128,14 +144,14 @@ export const App: React.FC = () => {
       >
         {(vaultError || lockError) && (
           <div className="mb-5 rounded-xl bg-rose-500/10 border border-rose-500/40 px-4 py-3 text-sm text-rose-200">
-            <strong>Vault Error:</strong> {lockError ?? vaultError}
+            <strong>{t("app.vaultErrorLabel")}</strong> {lockError ?? vaultError}
           </div>
         )}
 
         {bootstrapping ? (
           <div className="flex items-center justify-center gap-2.5 text-sm text-slate-400 py-16">
             <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-            <span>Connecting to vaultd Control Plane...</span>
+            <span>{t("app.connecting")}</span>
           </div>
         ) : !daemonConnected ? (
           <DaemonConnectGate
@@ -156,7 +172,11 @@ export const App: React.FC = () => {
             onUpdatePolicy={updatePolicy}
             onDeleteSecret={deleteSecret}
             onTestSecret={(s) => setTestingSecret(s)}
-            onOpenProfiles={() => setProfilesModalOpen(true)}
+            onOpenProfiles={(credId) => {
+              setProfilesModalSection(credId ? "migration" : "profiles");
+              setMigrationCredId(credId ?? null);
+              setProfilesModalOpen(true);
+            }}
             onNotify={(msg) => pushToast("success", msg)}
           />
         ) : (
@@ -176,9 +196,11 @@ export const App: React.FC = () => {
       <AddCredentialModal
         open={addModalOpen}
         onClose={() => setAddModalOpen(false)}
+        profiles={profiles}
+        defaultProfileId={defaultProfileId}
         onSubmit={async (input) => {
           await addSecret(input);
-          pushToast("success", `Sealed "${input.name}" into Vault (${defaultProfileId}).`);
+          pushToast("success", t("app.toast.created", { name: input.name }));
         }}
       />
 
@@ -206,6 +228,8 @@ export const App: React.FC = () => {
       <ProfileBindingModal
         open={profilesModalOpen}
         onClose={() => setProfilesModalOpen(false)}
+        initialSection={profilesModalSection}
+        initialCredentialId={migrationCredId}
         status={backendStatus}
         connected={daemonConnected}
         hasLoopbackToken={hasLoopbackToken}

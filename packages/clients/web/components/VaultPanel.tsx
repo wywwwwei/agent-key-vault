@@ -25,7 +25,7 @@ interface VaultPanelProps {
   onUpdatePolicy: (credentialId: string, policy: CredentialPolicy) => Promise<void>;
   onDeleteSecret: (credentialId: string) => Promise<void>;
   onTestSecret: (secret: RedactedSecretView) => void;
-  onOpenProfiles?: () => void;
+  onOpenProfiles?: (credentialId?: string) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -217,7 +217,7 @@ export const VaultPanel: React.FC<VaultPanelProps> = ({
 
                       <button
                         type="button"
-                        onClick={onOpenProfiles}
+                        onClick={() => onOpenProfiles?.(secret.id)}
                         className="text-xs font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-sky-300 hover:border-sky-500/40"
                         title="Manage credential placement profile binding"
                       >

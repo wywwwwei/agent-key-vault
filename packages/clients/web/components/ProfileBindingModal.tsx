@@ -1,4 +1,4 @@
-import React, { useCallback, useId, useState } from "react";
+import React, { useCallback, useEffect, useId, useState } from "react";
 import {
   ArrowRightLeft,
   CheckCircle2,
@@ -19,11 +19,14 @@ import type {
   RedactedTokenSessionView,
   T3nEnvironment,
 } from "@agent-key-vault/client-vaultd-api";
+import { useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
 
 interface ProfileBindingModalProps {
   open: boolean;
   onClose: () => void;
+  initialSection?: ModalSection;
+  initialCredentialId?: string | null;
   status: AuthorityStatusView;
   connected: boolean;
   hasLoopbackToken: boolean;
@@ -56,11 +59,13 @@ interface ProfileBindingModalProps {
   onDisconnectDaemon: () => void;
 }
 
-type ModalSection = "profiles" | "migration" | "t3" | "tokens" | "authority";
+export type ModalSection = "profiles" | "migration" | "t3" | "tokens" | "authority";
 
 export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
   open,
   onClose,
+  initialSection,
+  initialCredentialId,
   status,
   connected,
   hasLoopbackToken,
@@ -79,14 +84,23 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
   onConnectDaemon,
   onDisconnectDaemon,
 }) => {
+  const { t } = useI18n();
   const formId = useId();
-  const [section, setSection] = useState<ModalSection>("profiles");
+  const [section, setSection] = useState<ModalSection>(initialSection ?? "profiles");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Per-credential migration state
-  const [migCredId, setMigCredId] = useState("");
+  const [migCredId, setMigCredId] = useState(initialCredentialId ?? "");
   const [migTargetProfile, setMigTargetProfile] = useState("remote-storage");
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialSection) setSection(initialSection);
+    if (initialCredentialId !== undefined) {
+      setMigCredId(initialCredentialId ?? "");
+    }
+  }, [open, initialSection, initialCredentialId]);
 
   // T3 sensitive state (always cleared on close/Esc/submit)
   const [env, setEnv] = useState<T3nEnvironment>(status.t3nState.environment || "testnet");
@@ -134,19 +148,27 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 text-xs font-medium">
           <ShieldCheck className="w-3.5 h-3.5" />
-          Terminal 3 TEE Verified
+          {t("profiles.t3.verified")}
         </span>
       );
     }
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-medium">
         <ShieldAlert className="w-3.5 h-3.5" />
-        Terminal 3 Provider (Attestation not verified · Fail Closed)
+        {t("profiles.t3.unverified")}
       </span>
     );
   };
 
-  const effectiveMigCredId = migCredId || secrets[0]?.id || "";
+  // CP06: When opened from a specific credential card, lock to that credentialId;
+  // do NOT silently fall back to secrets[0] if the targeted credential was deleted.
+  const explicitTargetProvided = Boolean(initialCredentialId);
+  const effectiveMigCredId = explicitTargetProvided
+    ? initialCredentialId || ""
+    : migCredId || secrets[0]?.id || "";
+  const selectedMigSecret = secrets.find((s) => s.id === effectiveMigCredId) ?? null;
+  const selectedMigTargetProfileObj =
+    profiles.find((p) => p.manifest.profileId === migTargetProfile) ?? null;
 
   return (
     <Dialog
@@ -155,7 +177,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
       preventClose={busy}
       onResetSensitiveState={resetSensitiveState}
       maxWidthClass="max-w-2xl"
-      title="Profiles, Placement Bindings &amp; Authority Providers"
+      title={t("profiles.modalTitle")}
       icon={<Server className="w-4 h-4 text-emerald-400 shrink-0" />}
     >
       <div className="space-y-4">
@@ -166,11 +188,11 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
         >
           {(
             [
-              { id: "profiles", label: "Profiles" },
-              { id: "migration", label: "Credential Migration" },
-              { id: "t3", label: "Terminal 3 Auth" },
-              { id: "tokens", label: "Session Tokens" },
-              { id: "authority", label: "Authority Host" },
+              { id: "profiles", label: t("profiles.tabs.profiles") },
+              { id: "migration", label: t("profiles.tabs.migration") },
+              { id: "t3", label: t("profiles.tabs.t3") },
+              { id: "tokens", label: t("profiles.tabs.tokens") },
+              { id: "authority", label: t("profiles.tabs.authority") },
             ] as Array<{ id: ModalSection; label: string }>
           ).map((tab) => (
             <button
@@ -196,8 +218,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
         {section === "profiles" && (
           <div className="space-y-3">
             <div className="rounded-lg bg-slate-950/90 border border-slate-800 p-3 text-xs text-slate-300 leading-relaxed">
-              <strong className="text-emerald-300">Placement Rule:</strong> Choosing a Default Profile applies{" "}
-              <strong>only to newly created credentials</strong>. Existing credentials stay bound to their current Profile until explicitly migrated.
+              {t("profiles.default.rule")}
             </div>
 
             <div className="space-y-2.5">
@@ -237,21 +258,28 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
 
                         {isDefault ? (
                           <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-medium">
-                            Default for New Secrets
+                            {t("profiles.default.badge")}
                           </span>
                         ) : (
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || !p.health.ready}
+                            title={
+                              !p.health.ready
+                                ? t("profiles.default.notReady", {
+                                    reason: p.health.reason || p.health.lifecycleState,
+                                  })
+                                : undefined
+                            }
                             onClick={() =>
                               void runAction(
                                 () => onSetDefaultProfile(p.manifest.profileId),
-                                `Default profile for new credentials set to "${p.manifest.profileId}". Existing credentials unchanged.`
+                                t("profiles.default.updated", { profileId: p.manifest.profileId })
                               )
                             }
-                            className="min-h-[34px] text-xs px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 hover:border-emerald-500/40"
+                            className="min-h-[34px] text-xs px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 hover:border-emerald-500/40 disabled:opacity-45 disabled:cursor-not-allowed"
                           >
-                            Set Default
+                            {t("profiles.default.setBtn")}
                           </button>
                         )}
                       </div>
@@ -276,24 +304,25 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
         {section === "migration" && (
           <div className="space-y-3">
             <p className="text-xs text-slate-400">
-              Migrate an individual credential&apos;s encrypted material and placement binding across Profiles. Target readiness and attestation are verified before switching; failures roll back automatically.
+              {t("migration.subtitle")}
             </p>
             {secrets.length === 0 ? (
               <div className="rounded-lg bg-slate-950 border border-slate-800 p-4 text-xs text-slate-400">
-                Add at least one credential in the Vault before migrating placement bindings.
+                {t("migration.noCreds")}
               </div>
             ) : (
               <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor={`${formId}-mig-cred`} className="block text-xs text-slate-400 mb-1">
-                      Credential
+                      {t("migration.credentialLabel")}
                     </label>
                     <select
                       id={`${formId}-mig-cred`}
                       value={effectiveMigCredId}
+                      disabled={explicitTargetProvided}
                       onChange={(e) => setMigCredId(e.target.value)}
-                      className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-2.5 text-xs text-slate-100"
+                      className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-2.5 text-xs text-slate-100 disabled:opacity-75"
                     >
                       {secrets.map((s) => (
                         <option key={s.id} value={s.id}>
@@ -304,7 +333,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                   </div>
                   <div>
                     <label htmlFor={`${formId}-mig-prof`} className="block text-xs text-slate-400 mb-1">
-                      Target Profile
+                      {t("migration.targetProfileLabel")}
                     </label>
                     <select
                       id={`${formId}-mig-prof`}
@@ -313,26 +342,39 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                       className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-2.5 text-xs text-slate-100"
                     >
                       {profiles.map((p) => (
-                        <option key={p.manifest.profileId} value={p.manifest.profileId}>
+                        <option
+                          key={p.manifest.profileId}
+                          value={p.manifest.profileId}
+                          disabled={!p.health.ready}
+                        >
                           {p.manifest.profileId} ({p.health.lifecycleState})
                         </option>
                       ))}
                     </select>
                   </div>
                 </div>
+                {selectedMigTargetProfileObj && !selectedMigTargetProfileObj.health.ready && (
+                  <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                    {t("migration.targetUnavailable", { profileId: migTargetProfile })}
+                  </div>
+                )}
                 <button
                   type="button"
-                  disabled={busy || !effectiveMigCredId}
+                  disabled={
+                    busy ||
+                    !selectedMigSecret ||
+                    !selectedMigTargetProfileObj?.health.ready
+                  }
                   onClick={() =>
                     void runAction(
-                      () => onMigrateCredential(effectiveMigCredId, migTargetProfile),
-                      `Migrated credential placement binding to "${migTargetProfile}".`
+                      () => onMigrateCredential(selectedMigSecret!.id, migTargetProfile),
+                      t("migration.success", { profileId: migTargetProfile })
                     )
                   }
                   className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 disabled:opacity-50"
                 >
                   <ArrowRightLeft className="w-3.5 h-3.5" />
-                  Migrate Binding &amp; Material
+                  {t("migration.submitBtn")}
                 </button>
               </div>
             )}
