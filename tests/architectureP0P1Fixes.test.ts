@@ -10,8 +10,6 @@ import {
   MemoryAuthorityStore,
 } from "../packages/vaultd/src/infrastructure";
 import { IdempotencyConflictError } from "../packages/vaultd/src/kernel/idempotencyStore";
-import { AuditLedger } from "../packages/vaultd/src/modules/audit";
-import { createMemoryStore } from "../packages/vaultd/src/infrastructure/storage";
 
 describe("Consolidated Architecture Fix Plan (F01..F09, A05, G01)", () => {
   it("T10/F07: WAL sequence stays strictly monotonic across checkpoint and rolls forward post-checkpoint PREPARE", async () => {
@@ -146,7 +144,7 @@ describe("Consolidated Architecture Fix Plan (F01..F09, A05, G01)", () => {
       durableStore: new MemoryAuthorityStore(),
       remoteStorePort: remoteCas,
     });
-    await rt.lifecycle.initialize({ mode: "master-password", masterPassword: "StrongPassword123!" });
+    await rt.lifecycle.initialize({ mode: "password", masterPassword: "StrongPassword123!" });
 
     // F05: Creating on remote-storage succeeds ONLY when CAS is healthy and writes real RemoteEnvelopeV1
     const remoteCred = await rt.credentials.addCredential({
@@ -155,8 +153,8 @@ describe("Consolidated Architecture Fix Plan (F01..F09, A05, G01)", () => {
       secretValue: "ghp_remote_created_direct_001",
       profileId: "remote-storage",
     });
-    expect(remoteCred.credentialBinding?.storageRef.providerId).toBe("remote-storage");
-    const createdObjId = remoteCred.credentialBinding!.storageRef.objectId;
+    expect(remoteCred.credentialBinding?.storageRef?.providerId).toBe("remote-storage");
+    const createdObjId = remoteCred.credentialBinding!.storageRef!.objectId;
     const storedEnv = await remoteCas.getRemoteEnvelope(createdObjId);
     expect(storedEnv).not.toBeNull();
     expect(storedEnv!.wrappedDek.nonceB64).not.toBe("bound");
@@ -164,9 +162,9 @@ describe("Consolidated Architecture Fix Plan (F01..F09, A05, G01)", () => {
     // F04: DEK rotation updates RemoteEnvelopeV1 to version=2 with new objectId & wrappedDek
     await rt.lifecycle.rotateDek("StrongPassword123!");
     const rotatedRec = await rt.credentials.getSealedRecordForAuthority(remoteCred.id);
-    expect(rotatedRec.credentialBinding?.storageRef.version).toBe(2);
-    expect(rotatedRec.credentialBinding?.storageRef.objectId).not.toBe(createdObjId);
-    const rotatedEnv = await remoteCas.getRemoteEnvelope(rotatedRec.credentialBinding!.storageRef.objectId);
+    expect(rotatedRec.credentialBinding?.storageRef?.version).toBe(2);
+    expect(rotatedRec.credentialBinding?.storageRef?.objectId).not.toBe(createdObjId);
+    const rotatedEnv = await remoteCas.getRemoteEnvelope(rotatedRec.credentialBinding!.storageRef!.objectId);
     expect(rotatedEnv?.version).toBe(2);
 
     // F03: Migrating to t3-cloud without attestation/provisioning fails at PLAN without changing binding
@@ -241,10 +239,10 @@ describe("Consolidated Architecture Fix Plan (F01..F09, A05, G01)", () => {
 
       // G01: 8-char password rejected on initialize
       await expect(
-        rt1.lifecycle.initialize({ mode: "master-password", masterPassword: "short8pw" })
+        rt1.lifecycle.initialize({ mode: "password", masterPassword: "short8pw" })
       ).rejects.toThrow(/12 characters/i);
 
-      await rt1.lifecycle.initialize({ mode: "master-password", masterPassword: "ValidPassword123!" });
+      await rt1.lifecycle.initialize({ mode: "password", masterPassword: "ValidPassword123!" });
       await rt1.profiles.setDefaultProfileId("remote-storage");
       expect(rt1.profiles.getDefaultProfileId()).toBe("remote-storage");
       await rt1.durableStore.close?.();

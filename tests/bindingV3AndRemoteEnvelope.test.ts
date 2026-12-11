@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MemoryCiphertextCasStore } from "../packages/profiles/remote-storage/src/index";
 import { createAuthorityRuntime } from "../packages/vaultd/src/bootstrap";
-import { MemoryKeychainProvider, VaultCorruptedError } from "../packages/vaultd/src/infrastructure";
+import { MemoryKeychainProvider } from "../packages/vaultd/src/infrastructure";
 import { executeHttpProxy } from "../packages/vaultd/src/modules/execution";
 import { evaluatePolicy, summarizePolicy } from "../packages/vaultd/src/modules/policy";
 import { migrateCredentialWorkflow } from "../packages/vaultd/src/workflows";
