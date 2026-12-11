@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { AuditEntry, LedgerVerificationResult } from "@agent-key-vault/client-vaultd-api";
+import { useI18n } from "../i18n";
 
 interface AuditLogPanelProps {
   entries: AuditEntry[];
@@ -36,6 +37,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
   onVerifyChain,
   onSimulateTamper,
 }) => {
+  const { t } = useI18n();
   const [filter, setFilter] = useState<"ALL" | "ALLOWED" | "DENIED" | "VAULT_MUTATION">("ALL");
   const [useUtc, setUseUtc] = useState(false);
   const [verifyReport, setVerifyReport] = useState<LedgerVerificationResult | null>(null);
@@ -60,7 +62,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
     try {
       await onRefresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to refresh audit log.");
+      setActionError(err instanceof Error ? err.message : t("audit.errRefresh"));
     } finally {
       setRefreshing(false);
     }
@@ -72,7 +74,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
     try {
       await onLoadMore();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to load older entries.");
+      setActionError(err instanceof Error ? err.message : t("audit.errLoadMore"));
     } finally {
       setLoadingMore(false);
     }
@@ -88,7 +90,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
       const res = await onVerifyChain();
       setVerifyReport(res);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Audit chain verification failed.");
+      setActionError(err instanceof Error ? err.message : t("audit.errVerify"));
     } finally {
       setVerifying(false);
     }
@@ -104,7 +106,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
       const res = await onSimulateTamper();
       setTamperReport(res);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Tamper detection simulation failed.");
+      setActionError(err instanceof Error ? err.message : t("audit.errTamper"));
     } finally {
       setTampering(false);
     }
@@ -138,11 +140,13 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
         <div>
           <h2 className="text-base sm:text-lg font-semibold text-slate-100 flex items-center gap-2">
             <FileCheck2 className="w-5 h-5 text-emerald-400" />
-            Access &amp; Denial Audit Log
+            {t("audit.title")}
           </h2>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            Local SHA-256 hash chain &amp; ECDSA P-256 signed journal (showing {entries.length} of{" "}
-            {totalCount || entries.length}). Export JSON backups externally against full-chain local re-signing.
+            {t("audit.subtitle", {
+              shown: entries.length,
+              total: totalCount || entries.length,
+            })}
           </p>
         </div>
 
@@ -151,38 +155,40 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             type="button"
             onClick={() => setUseUtc((u) => !u)}
             className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500"
-            title="Switch between Local time and UTC ISO timestamps"
+            title={t("audit.timeSwitchTitle")}
           >
             <Clock className="w-3.5 h-3.5 text-slate-400" />
-            {useUtc ? "UTC" : "Local"}
+            {useUtc ? t("nav.utcLabel") : t("nav.localTimeLabel")}
           </button>
 
           <button
             type="button"
             onClick={() => void handleRefresh()}
             className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500"
-            title="Sync latest entries from Vault storage / MCP"
+            title={t("audit.refreshTitle")}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            Refresh
+            {t("audit.refreshBtn")}
           </button>
 
           <button
             type="button"
+            disabled={verifying}
             onClick={() => void handleVerify()}
-            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
+            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            Verify Chain
+            {verifying ? t("audit.verifyPending") : t("audit.verifyBtn")}
           </button>
 
           <button
             type="button"
+            disabled={tampering}
             onClick={() => void handleTamperTest()}
-            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
+            className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
           >
             <FlaskConical className="w-3.5 h-3.5" />
-            Tamper Test
+            {t("audit.tamperBtn")}
           </button>
 
           <button
@@ -192,14 +198,14 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
             className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-slate-500 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            Export JSON
+            {t("audit.exportBtn")}
           </button>
         </div>
       </div>
 
       {(auditError || actionError) && (
         <div className="rounded-lg px-3.5 py-2.5 border bg-rose-500/10 border-rose-500/40 text-rose-200 text-xs sm:text-sm">
-          Audit Action Error: {actionError ?? auditError}
+          {t("audit.actionErrorPrefix")} {actionError ?? auditError}
         </div>
       )}
 
@@ -218,13 +224,9 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
           )}
           <div>
             {verifyReport.valid ? (
-              <span>
-                Chain verification passed for <strong>{verifyReport.checkedCount}</strong> entries (SHA-256
-                links &amp; ECDSA P-256 signatures consistent). Compare head hash against an external JSON export
-                to verify against local key compromise.
-              </span>
+              <span>{t("audit.verifyPassed", { count: verifyReport.checkedCount })}</span>
             ) : (
-              <span>{verifyReport.error}</span>
+              <span>{t("audit.verifyFailed", { reason: verifyReport.error ?? "unknown" })}</span>
             )}
           </div>
         </div>
@@ -235,11 +237,12 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
             <div className="font-semibold">
-              Unsigned Edit Detection Test (Non-Destructive Clone): Simulated Seq #{tamperReport.tamperedSeq}
+              {t("audit.tamperTitle", { seq: tamperReport.tamperedSeq })}
             </div>
             <div>
-              Verifier caught modification:{" "}
-              <code className="text-rose-300">{tamperReport.verification.error}</code> (stored ledger intact).
+              {t("audit.tamperCaughtPrefix")}{" "}
+              <code className="text-rose-300">{tamperReport.verification.error}</code>{" "}
+              {t("audit.tamperCaughtSuffix")}
             </div>
           </div>
         </div>
@@ -249,18 +252,24 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
       <div className="flex flex-wrap gap-1.5">
         {(
           [
-            { key: "ALL", label: `All (${entries.length})` },
+            { key: "ALL", label: t("audit.filterAll", { count: entries.length }) },
             {
               key: "ALLOWED",
-              label: `Allowed (${entries.filter((e) => e.verdict === "ALLOWED").length})`,
+              label: t("audit.filterAllowed", {
+                count: entries.filter((e) => e.verdict === "ALLOWED").length,
+              }),
             },
             {
               key: "DENIED",
-              label: `Denied (${entries.filter((e) => e.verdict === "DENIED").length})`,
+              label: t("audit.filterDenied", {
+                count: entries.filter((e) => e.verdict === "DENIED").length,
+              }),
             },
             {
               key: "VAULT_MUTATION",
-              label: `Vault Changes (${entries.filter((e) => e.verdict === "VAULT_MUTATION").length})`,
+              label: t("audit.filterMutations", {
+                count: entries.filter((e) => e.verdict === "VAULT_MUTATION").length,
+              }),
             },
           ] as const
         ).map((tab) => (
@@ -281,7 +290,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
 
       {filtered.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center text-xs sm:text-sm text-slate-400">
-          No audit records match the active filter.
+          {t("audit.emptyFilter")}
         </div>
       ) : (
         <div className="space-y-2.5 max-h-[68vh] overflow-y-auto pr-1">
@@ -318,7 +327,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
                   )}
                   {entry.sent === false && (
                     <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300">
-                      Not Sent
+                      {t("audit.notSentBadge")}
                     </span>
                   )}
                   <span className="font-mono text-xs text-slate-200">{entry.method}</span>
@@ -335,32 +344,38 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
 
               {entry.denyReason && (
                 <div className="text-xs text-rose-300 bg-rose-500/10 rounded px-2.5 py-1.5 border border-rose-500/20">
-                  Deny / Failure Reason: {entry.denyReason}
+                  {t("audit.denyReasonPrefix")} {entry.denyReason}
                 </div>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70 text-[11px] font-mono text-slate-400">
                 <span className="flex flex-wrap gap-x-2">
                   <span>
-                    Actor: <span className="text-slate-200">{entry.actor}</span>
+                    {t("audit.actorLabel")} <span className="text-slate-200">{entry.actor}</span>
                   </span>
                   {entry.sessionId && (
                     <span>
-                      Session: <span className="text-slate-300">{entry.sessionId}</span>
+                      {t("audit.sessionLabel")}{" "}
+                      <span className="text-slate-300">{entry.sessionId}</span>
                     </span>
                   )}
                   <span>
-                    Provider: <span className="text-slate-300">{entry.effectiveProvider ?? entry.executionMode}</span>
+                    {t("audit.providerLabel")}{" "}
+                    <span className="text-slate-300">
+                      {entry.effectiveProvider ?? entry.executionMode}
+                    </span>
                   </span>
                   {entry.intentSeq !== undefined && (
                     <span>
-                      Intent: <span className="text-slate-300">#{entry.intentSeq}</span>
+                      {t("audit.intentLabel")}{" "}
+                      <span className="text-slate-300">#{entry.intentSeq}</span>
                     </span>
                   )}
                 </span>
                 <span className="truncate max-w-full">
-                  Hash: <span className="text-emerald-400/90">{entry.entryHash.slice(0, 14)}…</span> ·
-                  Sig: ECDSA-P256✓
+                  {t("audit.hashLabel")}{" "}
+                  <span className="text-emerald-400/90">{entry.entryHash.slice(0, 14)}…</span> ·{" "}
+                  {t("audit.sigLabel")}
                 </span>
               </div>
             </div>
@@ -374,7 +389,7 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({
                 onClick={() => void handleLoadMore()}
                 className="min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 hover:border-emerald-500/40 disabled:opacity-50"
               >
-                {loadingMore ? "Loading older entries..." : "Load Older Audit Entries"}
+                {loadingMore ? t("audit.loadingOlderBtn") : t("audit.loadOlderBtn")}
               </button>
             </div>
           )}

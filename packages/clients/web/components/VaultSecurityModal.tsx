@@ -4,6 +4,7 @@ import {
   MIN_MASTER_PASSWORD_LENGTH,
   type VaultLockStatus,
 } from "@agent-key-vault/client-vaultd-api";
+import { useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
 
 interface VaultSecurityModalProps {
@@ -16,11 +17,11 @@ interface VaultSecurityModalProps {
 }
 
 const IDLE_PRESETS = [
-  { label: "1 min", ms: 60_000 },
-  { label: "5 min", ms: 5 * 60_000 },
-  { label: "15 min", ms: 15 * 60_000 },
-  { label: "30 min", ms: 30 * 60_000 },
-  { label: "Off", ms: 0 },
+  { min: 1, ms: 60_000 },
+  { min: 5, ms: 5 * 60_000 },
+  { min: 15, ms: 15 * 60_000 },
+  { min: 30, ms: 30 * 60_000 },
+  { min: 0, ms: 0 },
 ];
 
 export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
@@ -31,6 +32,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
   onChangePassword,
   onRotateDek,
 }) => {
+  const { t } = useI18n();
   const formId = useId();
   const [oldPw, setOldPw] = useState("");
   const [newPw, setNewPw] = useState("");
@@ -62,11 +64,11 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
     setBusy(true);
     try {
       await onSetIdleTimeout(ms);
-      setFeedback({ ok: true, msg: `Auto-lock timer updated to ${Math.round(ms / 60_000)} min.` });
+      setFeedback({ ok: true, msg: t("security.idleUpdated", { min: Math.round(ms / 60_000) }) });
     } catch (err) {
       setFeedback({
         ok: false,
-        msg: err instanceof Error ? err.message : "Failed to update auto-lock timeout.",
+        msg: err instanceof Error ? err.message : t("security.errIdleUpdate"),
       });
     } finally {
       setBusy(false);
@@ -79,11 +81,11 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
     try {
       await onSetIdleTimeout(0);
       setConfirmDisableIdle(false);
-      setFeedback({ ok: true, msg: "Idle auto-lock disabled; lock manually when finished." });
+      setFeedback({ ok: true, msg: t("security.idleDisabled") });
     } catch (err) {
       setFeedback({
         ok: false,
-        msg: err instanceof Error ? err.message : "Failed to disable auto-lock.",
+        msg: err instanceof Error ? err.message : t("security.errIdleDisable"),
       });
     } finally {
       setBusy(false);
@@ -96,12 +98,12 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
     if (newPw.length < MIN_MASTER_PASSWORD_LENGTH) {
       setFeedback({
         ok: false,
-        msg: `New master password must be at least ${MIN_MASTER_PASSWORD_LENGTH} characters.`,
+        msg: t("security.errPwMin", { min: MIN_MASTER_PASSWORD_LENGTH }),
       });
       return;
     }
     if (newPw !== confirmPw) {
-      setFeedback({ ok: false, msg: "New passwords do not match." });
+      setFeedback({ ok: false, msg: t("security.errPwMismatch") });
       return;
     }
     setBusy(true);
@@ -112,12 +114,12 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
       setConfirmPw("");
       setFeedback({
         ok: true,
-        msg: "Master password updated! Only the wrapped DEK was re-wrapped (secrets untouched).",
+        msg: t("security.pwUpdated"),
       });
     } catch (err) {
       setFeedback({
         ok: false,
-        msg: err instanceof Error ? err.message : "Failed to update master password",
+        msg: err instanceof Error ? err.message : t("security.errPwUpdate"),
       });
     } finally {
       setBusy(false);
@@ -133,12 +135,12 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
       setRotatePw("");
       setFeedback({
         ok: true,
-        msg: "DEK rotated! All secrets were re-encrypted with fresh random nonces.",
+        msg: t("security.rotateSuccess"),
       });
     } catch (err) {
       setFeedback({
         ok: false,
-        msg: err instanceof Error ? err.message : "Failed to rotate DEK",
+        msg: err instanceof Error ? err.message : t("security.errRotate"),
       });
     } finally {
       setBusy(false);
@@ -151,7 +153,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
       onClose={onClose}
       preventClose={busy}
       onResetSensitiveState={resetSensitiveState}
-      title="Vault Key &amp; Lock Settings"
+      title={t("security.title")}
       icon={<KeyRound className="w-4 h-4 text-emerald-400 shrink-0" />}
     >
       <div className="space-y-4">
@@ -160,16 +162,16 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
           <div className="flex items-center justify-between">
             <span className="font-semibold text-slate-200 inline-flex items-center gap-1.5 text-xs sm:text-sm">
               <Timer className="w-3.5 h-3.5 text-emerald-400" />
-              Idle Auto-Lock Timeout
+              {t("security.idleTitle")}
             </span>
             <span className="font-mono text-xs text-slate-400">
-              KDF: {status.kdfAlgorithm ?? "none"}
+              {t("security.kdfLabel", { kdf: status.kdfAlgorithm ?? t("security.kdfNone") })}
             </span>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {IDLE_PRESETS.map((opt) => (
               <button
-                key={opt.label}
+                key={opt.ms}
                 type="button"
                 disabled={busy}
                 onClick={() => void handleSelectIdle(opt.ms)}
@@ -179,7 +181,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
                     : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
-                {opt.label}
+                {opt.ms === 0 ? t("security.presetOff") : t("security.presetMin", { min: opt.min })}
               </button>
             ))}
           </div>
@@ -187,9 +189,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
             <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 p-2.5 text-xs text-amber-200 space-y-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span>
-                  Disabling auto-lock keeps the active DEK handle unlocked in memory until you click Lock manually.
-                </span>
+                <span>{t("security.disableIdleWarn")}</span>
               </div>
               <div className="flex justify-end gap-2">
                 <button
@@ -197,7 +197,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
                   onClick={() => setConfirmDisableIdle(false)}
                   className="px-2.5 py-1 rounded bg-slate-800 text-slate-300"
                 >
-                  Keep Timer
+                  {t("security.keepTimerBtn")}
                 </button>
                 <button
                   type="button"
@@ -205,7 +205,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
                   onClick={() => void confirmOffIdle()}
                   className="px-2.5 py-1 rounded bg-amber-500 text-slate-950 font-semibold"
                 >
-                  Confirm Disable Auto-Lock
+                  {t("security.confirmDisableBtn")}
                 </button>
               </div>
             </div>
@@ -219,13 +219,13 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
         >
           <div className="font-semibold text-slate-200 text-xs sm:text-sm">
             {isKeychainMode
-              ? "Switch from Keychain to Master Password"
-              : "Change Master Password (Re-wraps DEK Only)"}
+              ? t("security.switchToPasswordTitle")
+              : t("security.changePasswordTitle")}
           </div>
           {!isKeychainMode && (
             <div>
               <label htmlFor={`${formId}-oldpw`} className="sr-only">
-                Current master password
+                {t("security.oldPwAria")}
               </label>
               <input
                 id={`${formId}-oldpw`}
@@ -233,7 +233,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
                 autoComplete="current-password"
                 value={oldPw}
                 onChange={(e) => setOldPw(e.target.value)}
-                placeholder="Current master password"
+                placeholder={t("security.oldPwPlaceholder")}
                 className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -241,7 +241,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>
               <label htmlFor={`${formId}-newpw`} className="sr-only">
-                New master password
+                {t("security.newPwAria")}
               </label>
               <input
                 id={`${formId}-newpw`}
@@ -249,13 +249,13 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
                 autoComplete="new-password"
                 value={newPw}
                 onChange={(e) => setNewPw(e.target.value)}
-                placeholder={`New password (>=${MIN_MASTER_PASSWORD_LENGTH} chars)`}
+                placeholder={t("security.newPwPlaceholder", { min: MIN_MASTER_PASSWORD_LENGTH })}
                 className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
             <div>
               <label htmlFor={`${formId}-confirmpw`} className="sr-only">
-                Confirm new master password
+                {t("security.confirmPwAria")}
               </label>
               <input
                 id={`${formId}-confirmpw`}
@@ -263,7 +263,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
                 autoComplete="new-password"
                 value={confirmPw}
                 onChange={(e) => setConfirmPw(e.target.value)}
-                placeholder="Confirm new password"
+                placeholder={t("security.confirmPwPlaceholder")}
                 className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -273,7 +273,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
             disabled={busy}
             className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-100 hover:bg-slate-700 font-medium disabled:opacity-50"
           >
-            Update Master Password
+            {t("security.updatePwBtn")}
           </button>
         </form>
 
@@ -284,15 +284,13 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
         >
           <div className="font-semibold text-slate-200 inline-flex items-center gap-1.5 text-xs sm:text-sm">
             <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
-            Rotate Data Encryption Key (DEK)
+            {t("security.rotateTitle")}
           </div>
-          <p className="text-xs text-slate-400">
-            Generates a new 256-bit DEK and re-encrypts all stored secrets with fresh AES-GCM nonces.
-          </p>
+          <p className="text-xs text-slate-400">{t("security.rotateDesc")}</p>
           {!isKeychainMode && (
             <div>
               <label htmlFor={`${formId}-rotpw`} className="sr-only">
-                Confirm current master password to rotate DEK
+                {t("security.rotatePwAria")}
               </label>
               <input
                 id={`${formId}-rotpw`}
@@ -300,7 +298,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
                 autoComplete="current-password"
                 value={rotatePw}
                 onChange={(e) => setRotatePw(e.target.value)}
-                placeholder="Confirm current master password to rotate DEK"
+                placeholder={t("security.rotatePwPlaceholder")}
                 className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500"
               />
             </div>
@@ -310,7 +308,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
             disabled={busy || (!isKeychainMode && !rotatePw)}
             className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-xs text-sky-300 hover:bg-sky-500/30 font-medium disabled:opacity-50"
           >
-            Rotate DEK Now
+            {t("security.rotateBtn")}
           </button>
         </form>
 
@@ -341,7 +339,7 @@ export const VaultSecurityModal: React.FC<VaultSecurityModalProps> = ({
             }}
             className="min-h-[44px] px-4 py-2 rounded-lg bg-slate-800 text-xs sm:text-sm text-slate-200 hover:bg-slate-700"
           >
-            Close
+            {t("security.closeBtn")}
           </button>
         </div>
       </div>

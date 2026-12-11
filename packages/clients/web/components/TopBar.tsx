@@ -90,7 +90,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={toggleLocale}
-            aria-label="Toggle language"
+            aria-label={t("nav.toggleLanguageAria")}
             className="min-h-[40px] inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500 transition-colors"
           >
             <Languages className="w-3.5 h-3.5 text-slate-400" />
@@ -104,7 +104,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 disabled={locking}
                 onClick={onOpenSecurityModal}
                 className="min-h-[40px] inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border bg-slate-900 border-slate-700 text-slate-200 hover:border-slate-500 transition-colors disabled:opacity-50"
-                title="Change Master Password, Rotate DEK, Idle Auto-Lock"
+                title={t("nav.btnKeysTitle")}
               >
                 <Settings className="w-3.5 h-3.5 text-slate-400" />
                 <span>{t("nav.btnKeys")}</span>
@@ -115,7 +115,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 disabled={locking}
                 onClick={onLockVault}
                 className="min-h-[40px] inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border bg-slate-900 border-slate-700 text-amber-300 hover:border-amber-500/40 transition-colors disabled:opacity-60"
-                title="Lock Vault and revoke active ExecutionPermits"
+                title={t("nav.btnLockTitle")}
               >
                 {locking ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -176,7 +176,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {daemonConnected && lockStatus.initialized && !lockStatus.locked && (
         <div
           role="tablist"
-          aria-label="Control Plane views"
+          aria-label={t("nav.tabsAria")}
           className="max-w-[1600px] mx-auto px-4 sm:px-8 pb-3 pt-1 flex items-center gap-2.5 border-t border-slate-900/80 overflow-x-auto"
         >
           <button

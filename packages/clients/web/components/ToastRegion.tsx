@@ -1,5 +1,6 @@
 import React from "react";
 import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
+import { useI18n } from "../i18n";
 
 export interface ToastItem {
   id: string;
@@ -13,6 +14,7 @@ interface ToastRegionProps {
 }
 
 export const ToastRegion: React.FC<ToastRegionProps> = ({ toasts, onDismiss }) => {
+  const { t } = useI18n();
   if (toasts.length === 0) return null;
 
   return (
@@ -43,7 +45,7 @@ export const ToastRegion: React.FC<ToastRegionProps> = ({ toasts, onDismiss }) =
           <span className="flex-1 leading-snug">{toast.message}</span>
           <button
             type="button"
-            aria-label="Dismiss notification"
+            aria-label={t("app.dismissToast")}
             onClick={() => onDismiss(toast.id)}
             className="text-slate-400 hover:text-slate-200 p-0.5 shrink-0"
           >

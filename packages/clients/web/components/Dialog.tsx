@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef } from "react";
 import { X } from "lucide-react";
+import { useI18n } from "../i18n";
 
 interface DialogProps {
   open: boolean;
@@ -27,6 +28,7 @@ export const Dialog: React.FC<DialogProps> = ({
   maxWidthClass = "max-w-lg",
   onResetSensitiveState,
 }) => {
+  const { t } = useI18n();
   const titleId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -152,7 +154,7 @@ export const Dialog: React.FC<DialogProps> = ({
             type="button"
             disabled={preventClose}
             onClick={handleCloseClick}
-            aria-label="Close dialog"
+            aria-label={t("app.closeDialog")}
             className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-slate-400 hover:text-slate-100 rounded-lg hover:bg-slate-800/70 transition-colors disabled:opacity-40"
           >
             <X className="w-4 h-4" />

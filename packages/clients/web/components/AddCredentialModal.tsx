@@ -21,52 +21,14 @@ interface AddCredentialModalProps {
 
 const SERVICE_PRESETS: Array<{
   kind: ServiceKind;
-  label: string;
-  defaultName: string;
   headerName: string;
   headerPrefix: string;
-  tokenHint: string;
 }> = [
-  {
-    kind: "custom",
-    label: "Custom API",
-    defaultName: "Service API Key",
-    headerName: "Authorization",
-    headerPrefix: "Bearer ",
-    tokenHint: "Any API Key / Bearer Token",
-  },
-  {
-    kind: "email",
-    label: "Email / OAuth",
-    defaultName: "Inbox ReadOnly Token",
-    headerName: "Authorization",
-    headerPrefix: "Bearer ",
-    tokenHint: "OAuth / Mail API Token",
-  },
-  {
-    kind: "llm",
-    label: "LLM API Key",
-    defaultName: "OpenAI / DeepSeek Key",
-    headerName: "Authorization",
-    headerPrefix: "Bearer ",
-    tokenHint: "sk-...",
-  },
-  {
-    kind: "slack",
-    label: "Slack Bot",
-    defaultName: "Slack ReadOnly Bot",
-    headerName: "Authorization",
-    headerPrefix: "Bearer ",
-    tokenHint: "xoxb-...",
-  },
-  {
-    kind: "github",
-    label: "GitHub PAT",
-    defaultName: "GitHub Issues PAT",
-    headerName: "Authorization",
-    headerPrefix: "Bearer ",
-    tokenHint: "ghp_... or github_pat_...",
-  },
+  { kind: "custom", headerName: "Authorization", headerPrefix: "Bearer " },
+  { kind: "email", headerName: "Authorization", headerPrefix: "Bearer " },
+  { kind: "llm", headerName: "Authorization", headerPrefix: "Bearer " },
+  { kind: "slack", headerName: "Authorization", headerPrefix: "Bearer " },
+  { kind: "github", headerName: "Authorization", headerPrefix: "Bearer " },
 ];
 
 export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
@@ -79,7 +41,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
   const { t } = useI18n();
   const formId = useId();
   const [service, setService] = useState<ServiceKind>("custom");
-  const [name, setName] = useState("Service API Key");
+  const [name, setName] = useState(() => t("credentials.presets.custom.defaultName"));
   const [secretValue, setSecretValue] = useState("");
   const [showSecret, setShowSecret] = useState(false);
   const [headerName, setHeaderName] = useState("Authorization");
@@ -110,7 +72,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
     const preset = SERVICE_PRESETS.find((p) => p.kind === kind)!;
     const nextPolicy = defaultPolicyForService(kind);
     setService(kind);
-    setName(preset.defaultName);
+    setName(t(`credentials.presets.${kind}.defaultName`));
     setHeaderName(preset.headerName);
     setHeaderPrefix(preset.headerPrefix);
     setPolicy(nextPolicy);
@@ -122,7 +84,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
     e.preventDefault();
     setError(null);
     if (!name.trim() || !secretValue.trim()) {
-      setError("Please provide both a credential name and secret token/key.");
+      setError(t("credentials.errMissingFields"));
       return;
     }
 
@@ -164,13 +126,12 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
       resetSensitiveState();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to seal credential");
+      setError(err instanceof Error ? err.message : t("credentials.errSeal"));
     } finally {
       setSaving(false);
     }
   };
 
-  const activePreset = SERVICE_PRESETS.find((p) => p.kind === service)!;
   const previewPlaceholder = slugifyPlaceholder(name, service);
 
   return (
@@ -184,7 +145,9 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
     >
       <form onSubmit={handleSave} className="space-y-4">
         <div>
-          <span className="block text-xs text-slate-400 mb-1.5">Service Template</span>
+          <span className="block text-xs text-slate-400 mb-1.5">
+            {t("credentials.serviceTemplateLabel")}
+          </span>
           <div className="flex flex-wrap gap-1.5">
             {SERVICE_PRESETS.map((preset) => (
               <button
@@ -197,7 +160,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
                     : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
-                {preset.label}
+                {t(`credentials.presets.${preset.kind}.label`)}
               </button>
             ))}
           </div>
@@ -206,7 +169,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label htmlFor={`${formId}-name`} className="block text-xs text-slate-400 mb-1">
-              Credential Name
+              {t("credentials.nameLabel")}
             </label>
             <input
               id={`${formId}-name`}
@@ -218,7 +181,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
           </div>
           <div>
             <span className="block text-xs text-slate-400 mb-1">
-              AI-Visible Placeholder (Placeholder Only)
+              {t("credentials.placeholderPreviewLabel")}
             </span>
             <div className="min-h-[40px] flex items-center rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-1.5 text-xs font-mono text-emerald-400 truncate">
               {previewPlaceholder}
@@ -229,27 +192,27 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label htmlFor={`${formId}-hdr`} className="block text-xs text-slate-400 mb-1">
-              HTTP Header Name
+              {t("credentials.headerNameLabel")}
             </label>
             <input
               id={`${formId}-hdr`}
               type="text"
               value={headerName}
               onChange={(e) => setHeaderName(e.target.value)}
-              placeholder="Authorization or X-API-Key"
+              placeholder={t("credentials.headerNamePlaceholder")}
               className="w-full min-h-[40px] rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
             />
           </div>
           <div>
             <label htmlFor={`${formId}-pfx`} className="block text-xs text-slate-400 mb-1">
-              Header Prefix
+              {t("credentials.headerPrefixLabel")}
             </label>
             <input
               id={`${formId}-pfx`}
               type="text"
               value={headerPrefix}
               onChange={(e) => setHeaderPrefix(e.target.value)}
-              placeholder="Bearer  (or leave empty)"
+              placeholder={t("credentials.headerPrefixPlaceholder")}
               className="w-full min-h-[40px] rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
             />
           </div>
@@ -257,7 +220,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
 
         <div>
           <label htmlFor={`${formId}-secret`} className="block text-xs text-slate-400 mb-1">
-            Secret Token / API Key (Sealed with AES-256-GCM; cleared on close)
+            {t("credentials.secretLabel")}
           </label>
           <div className="relative">
             <input
@@ -266,13 +229,15 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
               autoComplete="off"
               value={secretValue}
               onChange={(e) => setSecretValue(e.target.value)}
-              placeholder={activePreset.tokenHint}
+              placeholder={t(`credentials.presets.${service}.tokenHint`)}
               className="w-full min-h-[44px] rounded-lg bg-slate-950 border border-slate-800 pl-3 pr-11 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
             />
             <button
               type="button"
               onClick={() => setShowSecret((v) => !v)}
-              aria-label={showSecret ? "Hide secret input" : "Reveal secret input"}
+              aria-label={
+                showSecret ? t("credentials.hideSecretAria") : t("credentials.revealSecretAria")
+              }
               className="min-h-[44px] min-w-[44px] absolute right-0 top-0 flex items-center justify-center text-slate-400 hover:text-slate-200"
             >
               {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -283,7 +248,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
         <div className="rounded-lg bg-slate-950/80 border border-slate-800 p-3 space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-medium text-slate-200">
             <Shield className="w-3.5 h-3.5 text-emerald-400" />
-            Least-Privilege Agent Guardrails (Policy Firewall)
+            {t("credentials.guardrails.title")}
           </div>
 
           <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
@@ -304,7 +269,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
               className="rounded border-slate-700 bg-slate-900 text-emerald-500"
             />
             <span className="font-medium text-emerald-300">
-              Read-Only / No-Delete (Recommended: GET/HEAD only, blocks all writes & deletes)
+              {t("credentials.guardrails.readOnly")}
             </span>
           </label>
 
@@ -322,7 +287,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
                   }
                   className="rounded border-slate-700 bg-slate-900 text-emerald-500"
                 />
-                Allow Comments &amp; Labels
+                {t("credentials.guardrails.allowComments")}
               </label>
               <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                 <input
@@ -336,7 +301,7 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
                   }
                   className="rounded border-slate-700 bg-slate-900 text-emerald-500"
                 />
-                Allow General POST/PUT/PATCH Requests
+                {t("credentials.guardrails.allowWrite")}
               </label>
             </div>
           )}
@@ -353,13 +318,13 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
               }
               className="rounded border-slate-700 bg-slate-900 text-emerald-500"
             />
-            Hard-Block DELETE &amp; High-Risk Paths (/delete, /settings)
+            {t("credentials.guardrails.blockDelete")}
           </label>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>
               <label htmlFor={`${formId}-hosts`} className="block text-xs text-slate-400 mb-1">
-                Egress Host Allowlist
+                {t("credentials.allowedHostsLabel")}
               </label>
               <input
                 id={`${formId}-hosts`}
@@ -371,14 +336,14 @@ export const AddCredentialModal: React.FC<AddCredentialModalProps> = ({
             </div>
             <div>
               <label htmlFor={`${formId}-prefixes`} className="block text-xs text-slate-400 mb-1">
-                Allowed Path Prefixes
+                {t("credentials.allowedPrefixesLabel")}
               </label>
               <input
                 id={`${formId}-prefixes`}
                 type="text"
                 value={prefixesText}
                 onChange={(e) => setPrefixesText(e.target.value)}
-                placeholder="/v1/, /repos/"
+                placeholder={t("credentials.allowedPrefixesPlaceholder")}
                 className="w-full min-h-[38px] rounded-md bg-slate-900 border border-slate-800 px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
               />
             </div>

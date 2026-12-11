@@ -116,7 +116,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
   // Authority switch state
   const [daemonUrl, setDaemonUrl] = useState("");
   const [daemonToken, setDaemonToken] = useState("");
-  const [daemonLabel, setDaemonLabel] = useState("Remote vaultd");
+  const [daemonLabel, setDaemonLabel] = useState(() => t("profiles.authority.defaultRemoteLabel"));
 
   const resetSensitiveState = useCallback(() => {
     setEthKey("");
@@ -136,7 +136,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
     } catch (err) {
       setFeedback({
         ok: false,
-        msg: err instanceof Error ? err.message : "Operation failed.",
+        msg: err instanceof Error ? err.message : t("profiles.errGeneric"),
       });
     } finally {
       setBusy(false);
@@ -183,7 +183,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
       <div className="space-y-4">
         <div
           role="tablist"
-          aria-label="Provider center sections"
+          aria-label={t("profiles.tabsAria")}
           className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-3"
         >
           {(
@@ -294,7 +294,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
               })}
               {profiles.length === 0 && (
                 <div className="text-xs text-slate-400 py-4 text-center">
-                  No profile descriptors loaded from Authority yet.
+                  {t("profiles.empty")}
                 </div>
               )}
             </div>
@@ -384,14 +384,16 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
         {section === "t3" && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-slate-300 font-medium">Terminal 3 TEE Provider State</span>
+              <span className="text-xs text-slate-300 font-medium">
+                {t("profiles.t3.stateTitle")}
+              </span>
               {renderT3Badge(status.hardwareTeeAttested, status.t3nState.connected)}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label htmlFor={`${formId}-t3-env`} className="block text-xs text-slate-400 mb-1">
-                  T3N Environment
+                  {t("profiles.t3.envLabel")}
                 </label>
                 <select
                   id={`${formId}-t3-env`}
@@ -406,14 +408,14 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
               </div>
               <div>
                 <label htmlFor={`${formId}-t3-url`} className="block text-xs text-slate-400 mb-1">
-                  Custom T3N URL (optional)
+                  {t("profiles.t3.urlLabel")}
                 </label>
                 <input
                   id={`${formId}-t3-url`}
                   type="text"
                   value={customUrl}
                   onChange={(e) => setCustomUrl(e.target.value)}
-                  placeholder="https://t3n-testnet.terminal3.io"
+                  placeholder={t("profiles.t3.urlPlaceholder")}
                   className="w-full min-h-[40px] rounded-lg bg-slate-950 border border-slate-800 px-2.5 text-xs font-mono text-slate-100"
                 />
               </div>
@@ -426,12 +428,12 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                 onClick={() =>
                   void runAction(
                     () => onProbeT3n(env, customUrl.trim() || undefined),
-                    `Probed T3N endpoint (${env}) without changing default Local profile.`
+                    t("profiles.t3.probeSuccess", { env })
                   )
                 }
                 className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-200 hover:bg-slate-700"
               >
-                Probe Endpoint
+                {t("profiles.t3.probeBtn")}
               </button>
             </div>
 
@@ -445,12 +447,12 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                     customUrl: customUrl.trim() || undefined,
                   });
                   setApiKey("");
-                }, "Connected T3N Org API Key session.");
+                }, t("profiles.t3.apiKeySuccess"));
               }}
               className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2"
             >
               <label htmlFor={`${formId}-t3-apikey`} className="block text-xs text-slate-300 font-medium">
-                Connect with T3N API Key (cleared on submit/close)
+                {t("profiles.t3.apiKeyLabel")}
               </label>
               <div className="flex gap-2">
                 <input
@@ -459,7 +461,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                   autoComplete="off"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="t3n_api_..."
+                  placeholder={t("profiles.t3.apiKeyPlaceholder")}
                   className="flex-1 min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
                 />
                 <button
@@ -467,7 +469,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                   disabled={busy || !apiKey.trim()}
                   className="min-h-[40px] px-3 rounded-lg bg-sky-500/20 border border-sky-500/40 text-xs text-sky-200 disabled:opacity-50"
                 >
-                  Connect Key
+                  {t("profiles.t3.connectKeyBtn")}
                 </button>
               </div>
             </form>
@@ -483,29 +485,29 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                     orgDid: orgDid.trim() || undefined,
                   });
                   setEthKey("");
-                }, "Authenticated T3N DID session.");
+                }, t("profiles.t3.ethSuccess"));
               }}
               className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2"
             >
               <span className="block text-xs text-slate-300 font-medium">
-                Connect with ETH Signing Key &amp; Org DID (cleared on submit/close)
+                {t("profiles.t3.ethLabel")}
               </span>
               <input
                 type="password"
                 autoComplete="off"
-                aria-label="ETH Private Key"
+                aria-label={t("profiles.t3.ethKeyAria")}
                 value={ethKey}
                 onChange={(e) => setEthKey(e.target.value)}
-                placeholder="0x... (never stored in browser)"
+                placeholder={t("profiles.t3.ethKeyPlaceholder")}
                 className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
               />
               <div className="flex gap-2">
                 <input
                   type="text"
-                  aria-label="Org DID"
+                  aria-label={t("profiles.t3.orgDidAria")}
                   value={orgDid}
                   onChange={(e) => setOrgDid(e.target.value)}
-                  placeholder="did:key:... (optional)"
+                  placeholder={t("profiles.t3.orgDidPlaceholder")}
                   className="flex-1 min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
                 />
                 <button
@@ -513,7 +515,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                   disabled={busy || !ethKey.trim()}
                   className="min-h-[40px] px-3 rounded-lg bg-sky-500/20 border border-sky-500/40 text-xs text-sky-200 disabled:opacity-50"
                 >
-                  Connect DID
+                  {t("profiles.t3.connectDidBtn")}
                 </button>
               </div>
             </form>
@@ -532,16 +534,16 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                     ttlMs: 24 * 60 * 60_000,
                   });
                   setIssuedSecretToken(res.token);
-                }, "Issued scoped Agent Bearer token (24h TTL). Copy now—shown once.");
+                }, t("profiles.tokens.issueSuccess"));
               }}
               className="flex flex-wrap sm:flex-nowrap gap-2"
             >
               <input
                 type="text"
-                aria-label="Agent token label"
+                aria-label={t("profiles.tokens.labelAria")}
                 value={tokenLabel}
                 onChange={(e) => setTokenLabel(e.target.value)}
-                placeholder="Agent label (e.g. cursor, claude)"
+                placeholder={t("profiles.tokens.labelPlaceholder")}
                 className="flex-1 min-h-[40px] rounded-lg bg-slate-950 border border-slate-800 px-3 text-xs text-slate-100"
               />
               <button
@@ -550,13 +552,15 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                 className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Issue Agent Token
+                {t("profiles.tokens.issueBtn")}
               </button>
             </form>
 
             {issuedSecretToken && (
               <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 p-3 text-xs space-y-1">
-                <div className="font-semibold text-emerald-300">New Agent Token (copy now; cleared on close):</div>
+                <div className="font-semibold text-emerald-300">
+                  {t("profiles.tokens.issuedBanner")}
+                </div>
                 <code className="block font-mono text-slate-100 break-all select-all">
                   {issuedSecretToken}
                 </code>
@@ -577,7 +581,9 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                         {tok.scope}
                       </span>
                       {tok.revokedAtMs && (
-                        <span className="text-[11px] text-rose-400">Revoked</span>
+                        <span className="text-[11px] text-rose-400">
+                          {t("profiles.tokens.revoked")}
+                        </span>
                       )}
                     </div>
                     <div className="font-mono text-[11px] text-slate-500 truncate">
@@ -591,14 +597,14 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                       onClick={() =>
                         void runAction(
                           () => onRevokeToken(tok.sessionId),
-                          `Revoked token session "${tok.label}".`
+                          t("profiles.tokens.revokeSuccess", { label: tok.label })
                         )
                       }
-                      aria-label={`Revoke token ${tok.label}`}
+                      aria-label={t("profiles.tokens.revokeAria", { label: tok.label })}
                       className="min-h-[36px] px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-rose-300 hover:border-rose-500/40 inline-flex items-center gap-1"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      Revoke
+                      {t("profiles.tokens.revokeBtn")}
                     </button>
                   )}
                 </div>
@@ -610,7 +616,9 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
         {section === "authority" && (
           <div className="space-y-3">
             <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs space-y-1.5">
-              <div className="font-medium text-slate-200">Current Control Plane Connection</div>
+              <div className="font-medium text-slate-200">
+                {t("profiles.authority.currentTitle")}
+              </div>
               <div className="text-slate-400">{status.subtitle}</div>
               <div className="flex flex-wrap gap-2 pt-1">
                 {hasLoopbackToken && (
@@ -618,11 +626,11 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                     type="button"
                     disabled={busy}
                     onClick={() =>
-                      void runAction(onReconnectLocal, "Connected to local loopback vaultd.")
+                      void runAction(onReconnectLocal, t("profiles.authority.reconnectSuccess"))
                     }
                     className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs"
                   >
-                    Reconnect Local Loopback
+                    {t("profiles.authority.reconnectBtn")}
                   </button>
                 )}
                 {connected && (
@@ -636,7 +644,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                     className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-rose-300 text-xs"
                   >
                     <LogOut className="w-3.5 h-3.5" />
-                    Disconnect UI Session
+                    {t("profiles.authority.disconnectBtn")}
                   </button>
                 )}
               </div>
@@ -652,37 +660,37 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                     label: daemonLabel.trim() || undefined,
                   });
                   setDaemonToken("");
-                }, "Switched UI connection to specified vaultd Authority.");
+                }, t("profiles.authority.switchSuccess"));
               }}
               className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2.5"
             >
               <div className="text-xs font-medium text-slate-200">
-                Switch Authority Endpoint (tokens held in memory only; never saved to storage)
+                {t("profiles.authority.switchTitle")}
               </div>
               <input
                 type="text"
-                aria-label="Authority URL"
+                aria-label={t("profiles.authority.urlAria")}
                 value={daemonUrl}
                 onChange={(e) => setDaemonUrl(e.target.value)}
-                placeholder="https://vaultd.example.com or http://127.0.0.1:8787"
+                placeholder={t("profiles.authority.urlPlaceholder")}
                 className="w-full min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
               />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
                   type="password"
                   autoComplete="off"
-                  aria-label="Admin Bearer Token"
+                  aria-label={t("profiles.authority.tokenAria")}
                   value={daemonToken}
                   onChange={(e) => setDaemonToken(e.target.value)}
-                  placeholder="Admin Bearer token"
+                  placeholder={t("profiles.authority.tokenPlaceholder")}
                   className="min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs font-mono text-slate-100"
                 />
                 <input
                   type="text"
-                  aria-label="Endpoint label"
+                  aria-label={t("profiles.authority.labelAria")}
                   value={daemonLabel}
                   onChange={(e) => setDaemonLabel(e.target.value)}
-                  placeholder="Label"
+                  placeholder={t("profiles.authority.labelPlaceholder")}
                   className="min-h-[40px] rounded-lg bg-slate-900 border border-slate-800 px-3 text-xs text-slate-100"
                 />
               </div>
@@ -691,7 +699,7 @@ export const ProfileBindingModal: React.FC<ProfileBindingModalProps> = ({
                 disabled={busy || !daemonUrl.trim() || !daemonToken.trim()}
                 className="min-h-[40px] px-4 py-1.5 rounded-lg bg-violet-500/20 border border-violet-500/40 text-xs text-violet-200 disabled:opacity-50"
               >
-                Connect to Authority
+                {t("profiles.authority.connectBtn")}
               </button>
             </form>
           </div>

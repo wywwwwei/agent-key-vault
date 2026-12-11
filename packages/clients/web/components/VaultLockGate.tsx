@@ -1,6 +1,11 @@
 import React, { useState } from "react";
 import { KeyRound, Lock, ShieldAlert, ShieldCheck, Unlock } from "lucide-react";
-import type { VaultInitOptions, VaultLockStatus } from "@agent-key-vault/client-vaultd-api";
+import {
+  MIN_MASTER_PASSWORD_LENGTH,
+  type VaultInitOptions,
+  type VaultLockStatus,
+} from "@agent-key-vault/client-vaultd-api";
+import { useI18n } from "../i18n";
 
 interface VaultLockGateProps {
   status: VaultLockStatus;
@@ -13,6 +18,7 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
   onInitialize,
   onUnlock,
 }) => {
+  const { t } = useI18n();
   const [initMode, setInitMode] = useState<"keychain" | "password">(
     status.keychainAvailable ? "keychain" : "password"
   );
@@ -25,12 +31,12 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
     e.preventDefault();
     setError(null);
     if (initMode === "password") {
-      if (password.length < 12) {
-        setError("Master password must be at least 12 characters.");
+      if (password.length < MIN_MASTER_PASSWORD_LENGTH) {
+        setError(t("lockGate.errMinLength", { min: MIN_MASTER_PASSWORD_LENGTH }));
         return;
       }
       if (password !== confirmPassword) {
-        setError("Passwords do not match.");
+        setError(t("lockGate.errMismatch"));
         return;
       }
     }
@@ -45,7 +51,7 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
       setPassword("");
       setConfirmPassword("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to initialize vault");
+      setError(err instanceof Error ? err.message : t("lockGate.errInit"));
     } finally {
       setBusy(false);
     }
@@ -59,7 +65,7 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
       await onUnlock(status.kdfAlgorithm === "os-keychain" ? undefined : password);
       setPassword("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to unlock vault");
+      setError(err instanceof Error ? err.message : t("lockGate.errUnlock"));
     } finally {
       setBusy(false);
     }
@@ -75,10 +81,10 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-100">
-                Read-Only Recovery Mode
+                {t("lockGate.recoveryTitle")}
               </h2>
               <p className="text-xs text-slate-400">
-                Vault storage could not be loaded safely. Writes are blocked to prevent data loss.
+                {t("lockGate.recoverySubtitle")}
               </p>
             </div>
           </div>
@@ -87,14 +93,22 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
             <div className="font-mono font-semibold">
               {status.errorCode || "VAULT_CORRUPTED"}
             </div>
-            <div>{status.errorMessage || "Vault file is corrupted, truncated, or unreadable."}</div>
+            <div>{status.errorMessage || t("lockGate.recoveryDefaultError")}</div>
           </div>
 
           <div className="rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2.5 text-[11px] text-slate-300 space-y-1">
-            <p className="font-medium text-slate-200">Recovery steps:</p>
-            <p>1. Back up <code className="text-slate-200">~/.agent-key-vault/vault.json</code> before making any manual edits.</p>
-            <p>2. Verify file permissions (<code className="text-slate-200">chmod 600</code>) or restore from your last valid backup.</p>
-            <p>3. Agent Key Vault will never overwrite a damaged file with an empty vault.</p>
+            <p className="font-medium text-slate-200">{t("lockGate.recoveryStepsTitle")}</p>
+            <p>
+              {t("lockGate.recoveryStep1Prefix")}{" "}
+              <code className="text-slate-200">~/.agent-key-vault/vault.json</code>{" "}
+              {t("lockGate.recoveryStep1Suffix")}
+            </p>
+            <p>
+              {t("lockGate.recoveryStep2Prefix")}
+              <code className="text-slate-200">chmod 600</code>
+              {t("lockGate.recoveryStep2Suffix")}
+            </p>
+            <p>{t("lockGate.recoveryStep3")}</p>
           </div>
         </div>
       ) : !status.initialized ? (
@@ -105,10 +119,11 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-100">
-                Initialize Envelope Encryption
+                {t("lockGate.initTitle")}
               </h2>
               <p className="text-xs text-slate-400">
-                Secrets are encrypted with a random DEK. The KEK stays outside <code className="text-slate-300">vault.json</code>.
+                {t("lockGate.initSubtitlePrefix")}{" "}
+                <code className="text-slate-300">vault.json</code>.
               </p>
             </div>
           </div>
@@ -125,11 +140,11 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
                     : "bg-slate-950 border-slate-800 text-slate-400 disabled:opacity-40"
                 }`}
               >
-                <div className="font-semibold">System Keychain</div>
+                <div className="font-semibold">{t("lockGate.keychainTitle")}</div>
                 <div className="text-[10px] text-slate-400 mt-0.5">
                   {status.keychainAvailable
-                    ? `${status.keychainPlatform} (Recommended)`
-                    : "Unavailable in this environment"}
+                    ? t("lockGate.keychainRecommended", { platform: status.keychainPlatform })
+                    : t("lockGate.keychainUnavailable")}
                 </div>
               </button>
 
@@ -142,9 +157,9 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
                     : "bg-slate-950 border-slate-800 text-slate-400"
                 }`}
               >
-                <div className="font-semibold">Master Password</div>
+                <div className="font-semibold">{t("lockGate.passwordTitle")}</div>
                 <div className="text-[10px] text-slate-400 mt-0.5">
-                  Argon2id KDF (Portable)
+                  {t("lockGate.passwordKdf")}
                 </div>
               </button>
             </div>
@@ -153,26 +168,30 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
               <div className="space-y-2.5">
                 {!status.keychainAvailable && (
                   <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
-                    No system keychain is accessible here. Set a Master Password to derive the KEK via Argon2id.
+                    {t("lockGate.noKeychainHint")}
                   </p>
                 )}
                 <div>
-                  <label className="block text-slate-400 mb-1">Master Password (&ge; 12 chars)</label>
+                  <label className="block text-slate-400 mb-1">
+                    {t("lockGate.masterPwMinLabel", { min: MIN_MASTER_PASSWORD_LENGTH })}
+                  </label>
                   <input
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter master password"
+                    placeholder={t("lockGate.masterPwPlaceholder")}
                     className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-slate-100 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Confirm Master Password</label>
+                  <label className="block text-slate-400 mb-1">
+                    {t("lockGate.confirmPwLabel")}
+                  </label>
                   <input
                     type="password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter master password"
+                    placeholder={t("lockGate.confirmPwPlaceholder")}
                     className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-slate-100 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -191,7 +210,7 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
               disabled={busy}
               className="w-full py-2.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 disabled:opacity-50"
             >
-              {busy ? "Deriving KEK & Wrapping DEK..." : "Initialize Vault"}
+              {busy ? t("lockGate.initBusyBtn") : t("lockGate.initBtn")}
             </button>
           </form>
         </>
@@ -202,9 +221,17 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
               <Lock className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-lg sm:text-xl font-semibold text-slate-100">Vault is Locked</h2>
+              <h2 className="text-lg sm:text-xl font-semibold text-slate-100">
+                {t("lockGate.lockedTitle")}
+              </h2>
               <p className="text-sm text-slate-400">
-                {status.secretCount} encrypted {status.secretCount === 1 ? "secret" : "secrets"} · KDF:{" "}
+                {t("lockGate.lockedSubtitle", {
+                  count: status.secretCount,
+                  unit:
+                    status.secretCount === 1
+                      ? t("lockGate.secretSingular")
+                      : t("lockGate.secretPlural"),
+                })}{" "}
                 <code className="text-emerald-300">{status.kdfAlgorithm}</code>
               </p>
             </div>
@@ -213,13 +240,15 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
           <form onSubmit={handleUnlockSubmit} className="space-y-4 text-sm">
             {status.kdfAlgorithm !== "os-keychain" ? (
               <div>
-                <label className="block text-slate-300 font-medium mb-1.5">Master Password</label>
+                <label className="block text-slate-300 font-medium mb-1.5">
+                  {t("lockGate.unlockPwLabel")}
+                </label>
                 <div className="relative">
                   <input
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter master password to unwrap DEK"
+                    placeholder={t("lockGate.unlockPwPlaceholder")}
                     autoFocus
                     className="w-full rounded-xl bg-slate-950 border border-slate-800 pl-4 pr-10 py-3 text-base text-slate-100 focus:outline-none focus:border-emerald-500"
                   />
@@ -228,7 +257,9 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
               </div>
             ) : (
               <p className="text-slate-300 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3">
-                KEK is stored in your system keychain (<code className="text-emerald-300">{status.keychainPlatform}</code>). Click below to unwrap the DEK.
+                {t("lockGate.keychainUnlockHintPrefix")}
+                <code className="text-emerald-300">{status.keychainPlatform}</code>
+                {t("lockGate.keychainUnlockHintSuffix")}
               </p>
             )}
 
@@ -245,7 +276,7 @@ export const VaultLockGate: React.FC<VaultLockGateProps> = ({
               className="w-full inline-flex items-center justify-center gap-2 py-3 text-base rounded-xl bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 disabled:opacity-50"
             >
               <Unlock className="w-4 h-4" />
-              {busy ? "Unwrapping DEK..." : "Unlock Vault"}
+              {busy ? t("lockGate.unlockBusyBtn") : t("lockGate.unlockBtn")}
             </button>
           </form>
         </>
