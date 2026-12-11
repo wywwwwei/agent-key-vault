@@ -107,29 +107,32 @@ describe("CredentialBindingV3, RemoteEnvelopeV1 & Persisted Migration Saga (AO-P
       ...remoteEnv!,
       aadDigest: "tampered_aad_digest",
     });
-    await expect(
-      executeHttpProxy(
-        {
-          dekKey: rt.lifecycle.requireUnlockedDek(),
-          record: localStrippedRecord,
-          audit: rt.audit,
-          policy: { evaluate: evaluatePolicy, summarize: summarizePolicy },
-          defaultDnsResolver: async () => [{ address: "140.82.121.6", family: 4 }],
-          defaultPinnedFetch: mockFetch,
-          resolveRemoteEnvelope: async (ref) => {
-            if (!ref) return null;
-            const env = await remoteCas.getRemoteEnvelope(ref.objectId);
-            return env ? { envelope: env, verifyPublicKeyJwk: signer.publicKeyJwk } : null;
-          },
+    const tamperedRes = await executeHttpProxy(
+      {
+        dekKey: rt.lifecycle.requireUnlockedDek(),
+        record: localStrippedRecord,
+        audit: rt.audit,
+        policy: { evaluate: evaluatePolicy, summarize: summarizePolicy },
+        defaultDnsResolver: async () => [{ address: "140.82.121.6", family: 4 }],
+        defaultPinnedFetch: mockFetch,
+        resolveRemoteEnvelope: async (ref) => {
+          if (!ref) return null;
+          const env = await remoteCas.getRemoteEnvelope(ref.objectId);
+          return env ? { envelope: env, verifyPublicKeyJwk: signer.publicKeyJwk } : null;
         },
-        {
-          credentialId: created.id,
-          actor: "agent:remote",
-          stepTitle: "Tampered RemoteEnvelopeV1",
-          method: "GET",
-          url: "https://api.github.com/repos/org/repo/issues",
-        }
-      )
-    ).rejects.toThrow(VaultCorruptedError);
+      },
+      {
+        credentialId: created.id,
+        actor: "agent:remote",
+        stepTitle: "Tampered RemoteEnvelopeV1",
+        method: "GET",
+        url: "https://api.github.com/repos/org/repo/issues",
+      }
+    );
+    expect(tamperedRes.allowed).toBe(false);
+    expect(tamperedRes.statusCode).toBe(502);
+    expect(tamperedRes.outcome).toBe("failed-before-send");
+    expect(tamperedRes.sent).toBe(false);
+    expect(tamperedRes.denyReason).toMatch(/AAD digest mismatch/i);
   });
 });

@@ -1,12 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { CredentialStorageRef, ExecutionMode } from "@agent-key-vault/client-vaultd-api";
 import type { RemoteEnvelopeV1, VaultStorePort } from "@agent-key-vault/profile-spi";
 import {
   buildRemoteEnvelopeAadBytes,
   computeRemoteEnvelopeAadDigest,
+  importAesKeyFromRawBytes,
   sealWithAesGcm,
   signHexDigest,
   unsealWithAesGcm,
+  zeroizeBytes,
 } from "../../infrastructure/cryptoPrimitives";
 import type { AuthorityKernel } from "../../kernel/authorityKernel";
 import type { SealedSecretRecord } from "../../infrastructure/vaultTypes";
@@ -50,6 +52,10 @@ export interface MigrateCredentialParams {
     objectId: string;
     version: number;
   }) => Promise<RemoteEnvelopeV1>;
+  provisionT3Credential?: (params: {
+    record: SealedSecretRecord;
+    targetProfileId: string;
+  }) => Promise<{ materialHandle: string; attested: boolean }>;
   auditPort?: MigrationAuditPort;
 }
 
@@ -153,12 +159,51 @@ export class MigrationCoordinator {
     });
 
     let materialPrepared = false;
+    let bindingCommitted = false;
     let nextStorageRef: CredentialStorageRef | undefined;
+    let nextMaterialRef: string | undefined;
     const targetStore = this.remoteStores.get(params.targetProfileId);
+    const isT3Target =
+      params.targetProfileId === "t3-cloud" || params.targetProfileId.startsWith("t3");
+
+    if (
+      record.credentialBinding?.placement === "t3-strict" &&
+      !isT3Target
+    ) {
+      throw new Error(
+        `T3_STRICT_EXPORT_FORBIDDEN: cannot export t3-strict credential "${record.id}" to "${params.targetProfileId}"; re-enter the secret in a new credential.`
+      );
+    }
 
     try {
       await params.verifyTargetReady(params.targetProfileId);
       await advanceStage("DESTINATION_READY");
+
+      if (isT3Target) {
+        if (!params.provisionT3Credential) {
+          throw new Error(
+            `T3_PROVISIONING_UNAVAILABLE: target "${params.targetProfileId}" lacks Provisioning capability.`
+          );
+        }
+        const prov = await params.provisionT3Credential({
+          record,
+          targetProfileId: params.targetProfileId,
+        });
+        if (!prov.attested || !prov.materialHandle) {
+          throw new Error(
+            `T3_ATTESTATION_OR_HANDLE_FAILED: T3 provisioning did not yield an attested handle.`
+          );
+        }
+        nextMaterialRef = prov.materialHandle;
+        await advanceStage("VERIFY_AAD_MANIFEST_HASH_ETAG_VERSION", {
+          materialRef: prov.materialHandle,
+          evidence: { targetProfileId: params.targetProfileId, handle: prov.materialHandle },
+        });
+      } else if (params.targetProfileId === "remote-storage" && !targetStore) {
+        throw new Error(
+          `REMOTE_STORE_UNCONFIGURED: target "${params.targetProfileId}" has no configured VaultStorePort.`
+        );
+      }
 
       if (targetStore) {
         await advanceStage("READ_SOURCE_ENCRYPTED_ENVELOPE");
@@ -223,13 +268,15 @@ export class MigrationCoordinator {
         expectedRevision: expectedBindingRevision,
         nextProfileId: params.targetProfileId,
         storageRef: nextStorageRef,
-        materialRef: nextStorageRef?.etag,
+        materialRef: nextStorageRef?.etag ?? nextMaterialRef,
       });
+      bindingCommitted = true;
       await advanceStage("ATOMIC_BINDING_SWITCH");
       await advanceStage("COMMIT");
 
-      await params.auditPort?.append({
-        executionMode: "local-vault",
+      const tx = this.kernel?.getActiveTransaction();
+      const completedAuditPayload = {
+        executionMode: "local-vault" as const,
         actor,
         credentialId: record.id,
         credentialName: record.name,
@@ -237,7 +284,7 @@ export class MigrationCoordinator {
         method: "MIGRATION_COMPLETED",
         targetUrl: `vault://migration/${record.id}/${params.targetProfileId}`,
         egressHost: "local",
-        verdict: "VAULT_MUTATION",
+        verdict: "VAULT_MUTATION" as const,
         policySummary,
         requestPayloadForDigest: {
           action: "MIGRATION_COMPLETED",
@@ -248,7 +295,20 @@ export class MigrationCoordinator {
           bindingRevision: nextRevision,
           materialPrepared,
         },
-      });
+      };
+      if (tx) {
+        tx.enqueueAudit({
+          eventId: `mig_done_${migrationId}`,
+          seqHint: nextRevision,
+          payload: completedAuditPayload,
+        });
+      } else {
+        try {
+          await params.auditPort?.append(completedAuditPayload);
+        } catch {
+          // F02: Binding is already committed; never roll back or delete committed target material on post-commit audit failure.
+        }
+      }
 
       return {
         migrationId,
@@ -261,6 +321,10 @@ export class MigrationCoordinator {
         migratedAtMs: Date.now(),
       };
     } catch (err) {
+      if (bindingCommitted) {
+        // F02: Post-commit failure MUST NOT delete target material or mark ROLLED_BACK.
+        throw err;
+      }
       if (materialPrepared && targetStore) {
         try {
           await targetStore.deleteEnvelope(record.id);
@@ -321,7 +385,19 @@ export async function buildRemoteEnvelopeForMigration(params: {
     storeId: params.storeId,
     objectId: params.objectId,
   });
-  const sealed = await sealWithAesGcm(params.dekKey, plaintext, aadBytes);
+  const credDekBytes = randomBytes(32);
+  let sealed: { ciphertextB64: string; nonceB64: string };
+  let wrappedDek: { ciphertextB64: string; nonceB64: string };
+  try {
+    const credDekKey = await importAesKeyFromRawBytes(credDekBytes);
+    sealed = await sealWithAesGcm(credDekKey, plaintext, aadBytes);
+    wrappedDek = await sealWithAesGcm(
+      params.dekKey,
+      Buffer.from(credDekBytes).toString("base64")
+    );
+  } finally {
+    zeroizeBytes(credDekBytes);
+  }
   const aadDigest = await computeRemoteEnvelopeAadDigest({
     credentialId: params.record.id,
     version: params.version,
@@ -339,7 +415,7 @@ export async function buildRemoteEnvelopeForMigration(params: {
     version: params.version,
     ciphertextB64: sealed.ciphertextB64,
     nonceB64: sealed.nonceB64,
-    wrappedDek: { ciphertextB64: "bound-to-authority-custody", nonceB64: "bound" },
+    wrappedDek,
     algorithm: "AES-256-GCM",
     aadDigest,
     manifestSignature,

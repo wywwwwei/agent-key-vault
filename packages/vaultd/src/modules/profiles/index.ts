@@ -55,6 +55,10 @@ export class ProfilesModule {
     this.router.register(provider);
   }
 
+  async load(): Promise<void> {
+    await this.router.load();
+  }
+
   listProfileStates(): Promise<ProfileStateSnapshot[]> {
     return this.router.listProfileStates();
   }
@@ -63,8 +67,8 @@ export class ProfilesModule {
     return this.router.getDefaultProfileId();
   }
 
-  setDefaultProfileId(profileId: string): void {
-    this.router.setDefaultProfileId(profileId);
+  setDefaultProfileId(profileId: string) {
+    return this.router.setDefaultProfileId(profileId);
   }
 
   verifyProfileReady(profileId: string): Promise<ProfileHealth> {

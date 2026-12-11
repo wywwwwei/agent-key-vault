@@ -32,7 +32,7 @@ import type { KdfConfig, SealedSecretRecord, VaultEnvelopeV2 } from "../../infra
 import { LifecycleRepository } from "./lifecycleRepository";
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
-export const MIN_MASTER_PASSWORD_LENGTH = 8;
+export const MIN_MASTER_PASSWORD_LENGTH = 12;
 
 export interface LifecycleMutationAuditEvent {
   method: string;
@@ -86,8 +86,21 @@ export class VaultLifecycleService {
     this.onMutationAudit = options.onMutationAudit;
   }
 
+  private onRotateRemoteEnvelopes?: (params: {
+    oldDekKey: CryptoKey;
+    newDekKey: CryptoKey;
+    records: SealedSecretRecord[];
+    signingPrivateKey?: CryptoKey;
+  }) => Promise<Map<string, SealedSecretRecord["credentialBinding"]>>;
+
   setOnMutationAudit(handler: (event: LifecycleMutationAuditEvent) => Promise<void>): void {
     this.onMutationAudit = handler;
+  }
+
+  setOnRotateRemoteEnvelopes(
+    handler: NonNullable<VaultLifecycleService["onRotateRemoteEnvelopes"]>
+  ): void {
+    this.onRotateRemoteEnvelopes = handler;
   }
 
   setOnLockChange(handler: (locked: boolean) => void): void {
@@ -479,16 +492,36 @@ export class VaultLifecycleService {
       const newDekKey = await importAesKeyFromRawBytes(newDekBytes);
       const newWrappedDek = await wrapDekWithKek(kekBytes, newDekBytes);
 
+      const remoteRecords = envelope.secrets.filter(
+        (rec) => rec.credentialBinding?.storageRef?.providerId === "remote-storage"
+      );
+      let updatedRemoteBindings: Map<string, SealedSecretRecord["credentialBinding"]> | null = null;
+      if (remoteRecords.length > 0) {
+        if (!this.onRotateRemoteEnvelopes) {
+          throw new Error(
+            `DEK_ROTATION_BLOCKED: ${remoteRecords.length} remote-storage credential(s) require remote envelope rotation handler.`
+          );
+        }
+        updatedRemoteBindings = await this.onRotateRemoteEnvelopes({
+          oldDekKey,
+          newDekKey,
+          records: remoteRecords,
+          signingPrivateKey: this.signingIdentity?.privateKey,
+        });
+      }
+
       let rotatedCount = 0;
       await this.repository.mutateHeader(async (current) => {
         const rotatedSecrets: SealedSecretRecord[] = [];
         for (const rec of current.secrets) {
           const plain = await unsealWithAesGcm(oldDekKey, rec.ciphertextB64, rec.nonceB64);
           const sealed = await sealWithAesGcm(newDekKey, plain);
+          const rotatedBinding = updatedRemoteBindings?.get(rec.id) ?? rec.credentialBinding;
           rotatedSecrets.push({
             ...rec,
             ciphertextB64: sealed.ciphertextB64,
             nonceB64: sealed.nonceB64,
+            credentialBinding: rotatedBinding,
             updatedAtMs: Date.now(),
           });
         }

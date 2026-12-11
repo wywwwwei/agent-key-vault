@@ -24,11 +24,14 @@ export interface AuditOutboxEvent {
   payload: Record<string, unknown>;
   createdAtMs: number;
   dispatchedAtMs?: number;
+  attempts?: number;
+  lastError?: string;
 }
 
 export interface IdempotencyEntry {
   commandId: string;
   actorId: string;
+  requestDigest?: string;
   status: "pending" | "committed" | "failed";
   result?: unknown;
   errorCode?: string;
@@ -40,6 +43,8 @@ export interface AuthoritySnapshot {
   formatVersion: 1;
   snapshotRevision: number;
   lastWalSequence: number;
+  walBaseSequence?: number;
+  walBaseHash?: string;
   revisions: Record<string, number>;
   namespaces: Record<string, Record<string, unknown>>;
   outbox: AuditOutboxEvent[];

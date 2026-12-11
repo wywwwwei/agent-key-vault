@@ -4,7 +4,7 @@ import {
   type ProfileManifest,
   type ProfileProvider,
 } from "@agent-key-vault/profile-spi";
-import { ProfileRepository } from "./profileRepository";
+import { ProfileRepository, type PersistedProfileSettings } from "./profileRepository";
 
 export interface ProfileStateSnapshot {
   manifest: ProfileManifest;
@@ -30,19 +30,17 @@ export class ProfileRegistry {
     return this.providers.get(profileId);
   }
 
+  async load(): Promise<void> {
+    await this.repository.load();
+  }
+
   getDefaultProfileId(): string {
     return this.repository.getDefaultProfileId();
   }
 
-  setDefaultProfileId(profileId: string): void {
-    if (!this.providers.has(profileId)) {
-      throw new ProfileSpiError(
-        "PROFILE_UNAVAILABLE",
-        profileId,
-        `Cannot set default profile to unregistered profile "${profileId}"`
-      );
-    }
-    this.repository.setDefaultProfileId(profileId);
+  async setDefaultProfileId(profileId: string): Promise<PersistedProfileSettings> {
+    await this.verifyProfileReady(profileId);
+    return this.repository.setDefaultProfileId(profileId);
   }
 
   listProviders(): ProfileProvider[] {

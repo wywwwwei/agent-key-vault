@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import type { HttpMethod } from "@agent-key-vault/client-vaultd-api";
 import { LocalProfileProvider } from "@agent-key-vault/profile-local";
 import { RemoteCiphertextStoreProvider } from "@agent-key-vault/profile-remote-storage";
@@ -7,9 +8,20 @@ import {
   type VaultStorePort,
 } from "@agent-key-vault/profile-spi";
 import { executeT3nRemoteProxy, T3ProfileProvider } from "@agent-key-vault/profile-t3";
-import type { DnsResolver, PinnedFetch } from "../infrastructure";
+import {
+  buildRemoteEnvelopeAadBytes,
+  computeRemoteEnvelopeAadDigest,
+  importAesKeyFromRawBytes,
+  sealWithAesGcm,
+  signHexDigest,
+  unsealWithAesGcm,
+  zeroizeBytes,
+  type DnsResolver,
+  type PinnedFetch,
+} from "../infrastructure";
 import { executeHttpProxy } from "../modules/execution";
-import { ProfileRouter, ProfilesModule } from "../modules/profiles";
+import { buildRemoteEnvelopeForMigration } from "../modules/migration";
+import { ProfileRegistry, ProfileRouter, ProfilesModule } from "../modules/profiles";
 import type { CapabilityModulesBundle } from "./createCapabilityModules";
 
 export function createProviderRegistry(params: {
@@ -25,8 +37,159 @@ export function createProviderRegistry(params: {
   }) => Promise<{ status: number; body: string }>;
 }): ProfilesModule {
   const { modules, remoteStore } = params;
-  const router = new ProfileRouter();
+  const router = new ProfileRouter(new ProfileRegistry(modules.profileRepository));
   modules.credentials.setDefaultProfileIdResolver(() => router.getDefaultProfileId());
+  modules.credentials.setTargetProfileReadinessVerifier((pid) => router.verifyProfileReady(pid));
+  modules.credentials.setPrepareRemoteStorageForCreate(async ({ record, targetProfileId }) => {
+    if (!remoteStore || !remoteStore.putRemoteEnvelope || !remoteStore.getRemoteEnvelope) {
+      throw new ProfileSpiError(
+        "PROFILE_UNAVAILABLE",
+        targetProfileId,
+        `Remote store "${targetProfileId}" is not configured for RemoteEnvelopeV1.`
+      );
+    }
+    const dekKey = modules.lifecycle.requireUnlockedDek();
+    const signer = await modules.lifecycle.requireSigningIdentity();
+    const objectId = `obj_${randomUUID()}`;
+    const env = await buildRemoteEnvelopeForMigration({
+      dekKey,
+      record,
+      storeId: targetProfileId,
+      objectId,
+      version: record.version,
+      signingPrivateKey: signer.privateKey,
+    });
+    await remoteStore.putRemoteEnvelope(env);
+    const verified = await remoteStore.getRemoteEnvelope(objectId);
+    if (!verified || verified.aadDigest !== env.aadDigest || verified.etag !== env.etag) {
+      throw new Error(`RemoteEnvelopeV1 verification failed on "${targetProfileId}" during create.`);
+    }
+    return {
+      providerId: targetProfileId,
+      storeId: targetProfileId,
+      objectId,
+      version: env.version,
+      etag: env.etag,
+    };
+  });
+
+  modules.lifecycle.service.setOnRotateRemoteEnvelopes(
+    async ({ oldDekKey, newDekKey, records, signingPrivateKey }) => {
+      if (!remoteStore || !remoteStore.putRemoteEnvelope || !remoteStore.getRemoteEnvelope) {
+        throw new Error("DEK_ROTATION_BLOCKED: remote-storage VaultStorePort is not configured.");
+      }
+      const nextBindings = new Map<string, typeof records[number]["credentialBinding"]>();
+      for (const rec of records) {
+        const storageRef = rec.credentialBinding?.storageRef;
+        if (!storageRef) continue;
+        const oldEnv = await remoteStore.getRemoteEnvelope(storageRef.objectId);
+        if (!oldEnv) {
+          throw new Error(
+            `DEK_ROTATION_BLOCKED: remote envelope missing for "${rec.id}" (${storageRef.objectId}).`
+          );
+        }
+        const oldAad = buildRemoteEnvelopeAadBytes({
+          credentialId: rec.id,
+          version: oldEnv.version,
+          storeId: oldEnv.storeId,
+          objectId: oldEnv.objectId,
+        });
+        let plain: string;
+        if (oldEnv.wrappedDek && oldEnv.wrappedDek.nonceB64 !== "bound") {
+          let oldCredDek: Uint8Array | null = null;
+          try {
+            const b64 = await unsealWithAesGcm(
+              oldDekKey,
+              oldEnv.wrappedDek.ciphertextB64,
+              oldEnv.wrappedDek.nonceB64
+            );
+            oldCredDek = new Uint8Array(Buffer.from(b64, "base64"));
+            const key = await importAesKeyFromRawBytes(oldCredDek);
+            plain = await unsealWithAesGcm(key, oldEnv.ciphertextB64, oldEnv.nonceB64, oldAad);
+          } finally {
+            zeroizeBytes(oldCredDek);
+          }
+        } else {
+          plain = await unsealWithAesGcm(oldDekKey, oldEnv.ciphertextB64, oldEnv.nonceB64, oldAad);
+        }
+
+        const nextVersion = oldEnv.version + 1;
+        const nextObjectId = `obj_${randomUUID()}`;
+        const nextAad = buildRemoteEnvelopeAadBytes({
+          credentialId: rec.id,
+          version: nextVersion,
+          storeId: oldEnv.storeId,
+          objectId: nextObjectId,
+        });
+        const newCredDek = randomBytes(32);
+        let sealed: { ciphertextB64: string; nonceB64: string };
+        let wrappedDek: { ciphertextB64: string; nonceB64: string };
+        try {
+          const credKey = await importAesKeyFromRawBytes(newCredDek);
+          sealed = await sealWithAesGcm(credKey, plain, nextAad);
+          wrappedDek = await sealWithAesGcm(
+            newDekKey,
+            Buffer.from(newCredDek).toString("base64")
+          );
+        } finally {
+          zeroizeBytes(newCredDek);
+        }
+        const aadDigest = await computeRemoteEnvelopeAadDigest({
+          credentialId: rec.id,
+          version: nextVersion,
+          storeId: oldEnv.storeId,
+          objectId: nextObjectId,
+        });
+        const manifestSignature = signingPrivateKey
+          ? await signHexDigest(signingPrivateKey, aadDigest)
+          : aadDigest;
+        const nowMs = Date.now();
+        const nextEnv = {
+          formatVersion: 1 as const,
+          storeId: oldEnv.storeId,
+          objectId: nextObjectId,
+          version: nextVersion,
+          ciphertextB64: sealed.ciphertextB64,
+          nonceB64: sealed.nonceB64,
+          wrappedDek,
+          algorithm: "AES-256-GCM" as const,
+          aadDigest,
+          manifestSignature,
+          etag: `v${nextVersion}_${nowMs}`,
+          updatedAtMs: nowMs,
+        };
+        await remoteStore.putRemoteEnvelope(nextEnv);
+        const verified = await remoteStore.getRemoteEnvelope(nextObjectId);
+        if (!verified || verified.aadDigest !== aadDigest || verified.etag !== nextEnv.etag) {
+          throw new Error(
+            `DEK_ROTATION_BLOCKED: remote envelope verification failed for "${rec.id}".`
+          );
+        }
+        const prevBinding = rec.credentialBinding!;
+        nextBindings.set(rec.id, {
+          ...prevBinding,
+          bindingRevision: prevBinding.bindingRevision + 1,
+          boundAtMs: nowMs,
+          updatedAt: new Date(nowMs).toISOString(),
+          materialRef: {
+            ...(prevBinding.materialRef ?? {
+              providerId: "local-vault",
+              custodyKind: "authority-wrapped-dek" as const,
+            }),
+            version: nextVersion,
+            handle: nextEnv.etag,
+          },
+          storageRef: {
+            ...storageRef,
+            objectId: nextObjectId,
+            version: nextVersion,
+            etag: nextEnv.etag,
+          },
+        });
+      }
+      return nextBindings;
+    }
+  );
 
   const executeLocalTransport = async (
     req: ProfileExecutionRequest,

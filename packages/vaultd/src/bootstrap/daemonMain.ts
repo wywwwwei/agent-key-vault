@@ -58,13 +58,7 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
 
   await runtime.durableStore.recover();
   await runtime.identity.load();
-
-  const recovered = await runtime.audit.recoverDanglingIntents("vaultd:startup-recovery");
-  if (recovered.length > 0) {
-    console.error(
-      `[agent-vault-daemon] Recovered ${recovered.length} dangling audit intent(s) as UNKNOWN`
-    );
-  }
+  await runtime.profiles.load();
 
   const status = await runtime.lifecycle.getStatus();
   if (status.initialized) {
@@ -85,6 +79,19 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
     console.error(
       `[agent-vault-daemon] Vault not initialized (${vaultPath}). Initialize via Admin API or CLI.`
     );
+  }
+
+  // F09 / F08: Only recover & sign dangling intents / flush outbox once Vault is unlocked
+  // so locked daemon startup never fails before offering an unlock endpoint.
+  const postUnlockStatus = await runtime.lifecycle.getStatus();
+  if (!postUnlockStatus.locked) {
+    await runtime.auditOutboxConsumer?.flushPending({ ignoreBackoff: true });
+    const recovered = await runtime.audit.recoverDanglingIntents("vaultd:startup-recovery");
+    if (recovered.length > 0) {
+      console.error(
+        `[agent-vault-daemon] Recovered ${recovered.length} dangling audit intent(s) as UNKNOWN`
+      );
+    }
   }
 
   if (!process.env.AGENT_VAULT_ADMIN_TOKEN) {
@@ -144,6 +151,14 @@ export async function startIsolatedDaemon(bootstrap: StartDaemonBootstrapOptions
         unlinkSync(discoveryPath);
       } catch {
         // ignore
+      }
+      try {
+        const st = await runtime.lifecycle.getStatus();
+        if (!st.locked) {
+          await runtime.auditOutboxConsumer?.flushPending({ ignoreBackoff: true });
+        }
+      } catch {
+        // ignore best-effort flush on shutdown
       }
       await udsServer?.close();
       await runtime.durableStore.close?.();

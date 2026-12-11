@@ -512,11 +512,27 @@ describe("Target Architecture Verification", () => {
       secretValue: "demo_local_spi_secret",
       profileId: "local-vault",
     });
+    // F05: Creating a credential targeting an unattested T3 profile fails closed at creation time
+    await expect(
+      rt.credentials.addCredential({
+        name: "T3 Unattested Create",
+        service: "llm",
+        secretValue: "demo_t3_spi_secret",
+        profileId: "t3-cloud",
+      })
+    ).rejects.toMatchObject({ code: "PROFILE_NOT_ATTESTED" });
+
+    // Simulate an existing credential whose binding already points to t3-cloud when T3 later becomes unattested
     const t3Cred = await rt.credentials.addCredential({
       name: "T3 Bound",
       service: "llm",
       secretValue: "demo_t3_spi_secret",
-      profileId: "t3-cloud",
+      profileId: "local-vault",
+    });
+    await rt.credentials.updateBindingFenced({
+      credentialId: t3Cred.id,
+      expectedRevision: 1,
+      nextProfileId: "t3-cloud",
     });
 
     const handler = createGatewayHandler({ core: rt.coreTransport });

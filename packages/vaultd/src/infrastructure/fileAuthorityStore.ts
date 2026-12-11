@@ -73,6 +73,13 @@ export function applyMutationsToSnapshot(
       existingIds.add(evt.eventId);
     }
   }
+  const pendingOutboxCount = mergedOutbox.filter((o) => !o.dispatchedAtMs).length;
+  if (pendingOutboxCount > DEFAULT_MAX_PENDING_OUTBOX_EVENTS) {
+    throw new VaultError(
+      "OUTBOX_BACKPRESSURE",
+      `Audit outbox pending capacity exceeded (${pendingOutboxCount} > ${DEFAULT_MAX_PENDING_OUTBOX_EVENTS}).`
+    );
+  }
 
   const nextIdempotency = { ...base.idempotency };
   if (idempotencyEntry) {
@@ -83,6 +90,8 @@ export function applyMutationsToSnapshot(
     formatVersion: 1,
     snapshotRevision: base.snapshotRevision + 1,
     lastWalSequence: walSequence,
+    walBaseSequence: base.walBaseSequence ?? 0,
+    walBaseHash: base.walBaseHash ?? WAL_GENESIS_HASH,
     revisions: nextRevisions,
     namespaces: nextNamespaces,
     outbox: mergedOutbox,
@@ -90,6 +99,9 @@ export function applyMutationsToSnapshot(
     updatedAtMs: Date.now(),
   };
 }
+
+export const DEFAULT_MAX_PENDING_OUTBOX_EVENTS = 10_000;
+export const DEFAULT_RETAINED_DISPATCHED_OUTBOX_EVENTS = 500;
 
 export interface FileAuthorityStoreOptions {
   faultHooks?: FileAuthorityFaultHooks;
@@ -180,8 +192,14 @@ export class FileAuthorityStore implements DurableAuthorityStore {
       }
 
       let walResult;
+      const baseSeq = snapshot.walBaseSequence ?? 0;
+      const baseHash = snapshot.walBaseHash ?? WAL_GENESIS_HASH;
       try {
-        walResult = this.wal.readAndRecover({ truncateIncompleteTail: true });
+        walResult = this.wal.readAndRecover({
+          truncateIncompleteTail: true,
+          expectedStartSequence: baseSeq + 1,
+          expectedStartPrevHash: baseHash,
+        });
       } catch (err) {
         this.recoveryMode = true;
         const report: RecoveryReport = {
@@ -427,9 +445,13 @@ export class FileAuthorityStore implements DurableAuthorityStore {
           ? { ...evt, dispatchedAtMs: nowMs }
           : evt
       );
+      const pending = updatedOutbox.filter((evt) => !evt.dispatchedAtMs);
+      const dispatched = updatedOutbox
+        .filter((evt) => Boolean(evt.dispatchedAtMs))
+        .slice(-DEFAULT_RETAINED_DISPATCHED_OUTBOX_EVENTS);
       this.snapshotStore.writeSnapshot({
         ...snap,
-        outbox: updatedOutbox.slice(-500),
+        outbox: [...pending, ...dispatched],
         updatedAtMs: nowMs,
       });
     });
@@ -439,18 +461,19 @@ export class FileAuthorityStore implements DurableAuthorityStore {
     return this.withMutex(async () => {
       this.ensureWriterLock();
       const snap = this.snapshotStore.readSnapshotOptional() ?? createEmptyAuthoritySnapshot();
-      const compactedSeq = this.lastWalSequence;
+      const compactedSeq = Math.max(this.lastWalSequence, snap.lastWalSequence);
       const nowMs = Date.now();
       const nextSnap: AuthoritySnapshot = {
         ...snap,
         lastWalSequence: compactedSeq,
+        walBaseSequence: compactedSeq,
+        walBaseHash: this.lastWalHash,
         updatedAtMs: nowMs,
       };
-      // Snapshot must persist BEFORE WAL compaction
+      // Snapshot must persist BEFORE WAL compaction; sequence remains strictly monotonic across checkpoints.
       this.snapshotStore.writeSnapshot(nextSnap);
       this.wal.resetEmpty();
-      this.lastWalSequence = 0;
-      this.lastWalHash = WAL_GENESIS_HASH;
+      this.lastWalSequence = compactedSeq;
       return {
         snapshotRevision: nextSnap.snapshotRevision,
         compactedWalSequence: compactedSeq,

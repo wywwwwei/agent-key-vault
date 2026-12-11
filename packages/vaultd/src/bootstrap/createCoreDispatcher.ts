@@ -176,6 +176,13 @@ export function createCoreDispatcher(deps: {
           const status = await modules.lifecycle.unlock(
             typeof params.password === "string" ? params.password : undefined
           );
+          await modules.auditOutboxConsumer?.flushPending({ ignoreBackoff: true });
+          const recovered = await modules.audit.recoverDanglingIntents("vaultd:unlock-recovery");
+          if (recovered.length > 0) {
+            console.error(
+              `[agent-vault-daemon] Recovered ${recovered.length} dangling audit intent(s) on unlock`
+            );
+          }
           return {
             ok: true,
             data: {
@@ -395,7 +402,7 @@ export function createCoreDispatcher(deps: {
         }
 
         case "profilesSetDefault": {
-          profiles.setDefaultProfileId(String(params.profileId || ""));
+          await profiles.setDefaultProfileId(String(params.profileId || ""));
           return {
             ok: true,
             data: { defaultProfileId: profiles.getDefaultProfileId() },

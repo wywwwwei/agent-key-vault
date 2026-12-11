@@ -113,17 +113,33 @@ export class FileWriteAheadLog {
    * - Fails closed (`VaultCorruptedError`) on middle corruption, hash mismatch, unknown format,
    *   or sequence discontinuity.
    */
-  readAndRecover(options: { truncateIncompleteTail?: boolean } = {}): WalReadResult {
+  readAndRecover(
+    options: {
+      truncateIncompleteTail?: boolean;
+      expectedStartSequence?: number;
+      expectedStartPrevHash?: string;
+    } = {}
+  ): WalReadResult {
+    const startSeq = options.expectedStartSequence ?? 1;
+    const startPrevHash = options.expectedStartPrevHash ?? WAL_GENESIS_HASH;
     if (!existsSync(this.walPath)) {
       return {
         frames: [],
         truncatedTrailingBytes: 0,
-        lastSequence: 0,
-        lastFrameHash: WAL_GENESIS_HASH,
+        lastSequence: Math.max(0, startSeq - 1),
+        lastFrameHash: startPrevHash,
       };
     }
 
     const buf = readFileSync(this.walPath);
+    if (buf.byteLength === 0) {
+      return {
+        frames: [],
+        truncatedTrailingBytes: 0,
+        lastSequence: Math.max(0, startSeq - 1),
+        lastFrameHash: startPrevHash,
+      };
+    }
     if (buf.byteLength > this.maxTotalBytes) {
       throw new VaultCorruptedError(
         `WAL file (${buf.byteLength} bytes) exceeds maximum allowed ${this.maxTotalBytes} bytes.`
@@ -132,8 +148,9 @@ export class FileWriteAheadLog {
 
     const frames: AuthorityWalFrame[] = [];
     let offset = 0;
-    let expectedPrevHash = WAL_GENESIS_HASH;
-    let expectedSeq = 1;
+    let expectedPrevHash = startPrevHash;
+    let expectedSeq = startSeq;
+    let checkedFirstFrame = false;
     let truncatedTrailingBytes = 0;
 
     while (offset < buf.byteLength) {
@@ -202,6 +219,15 @@ export class FileWriteAheadLog {
           `Unsupported WAL inner formatVersion=${String(frame.formatVersion)}.`
         );
       }
+      if (!checkedFirstFrame) {
+        checkedFirstFrame = true;
+        // Handle crash between checkpoint snapshot write and wal.resetEmpty():
+        // WAL may still contain pre-checkpoint frames starting at sequence=1.
+        if (startSeq > 1 && frame.sequence === 1 && frame.previousFrameHash === WAL_GENESIS_HASH) {
+          expectedSeq = 1;
+          expectedPrevHash = WAL_GENESIS_HASH;
+        }
+      }
       if (frame.sequence !== expectedSeq) {
         throw new VaultCorruptedError(
           `WAL sequence discontinuity: expected ${expectedSeq}, got ${frame.sequence}.`
@@ -229,7 +255,7 @@ export class FileWriteAheadLog {
     return {
       frames,
       truncatedTrailingBytes,
-      lastSequence: frames.length > 0 ? frames[frames.length - 1].sequence : 0,
+      lastSequence: frames.length > 0 ? frames[frames.length - 1].sequence : Math.max(0, startSeq - 1),
       lastFrameHash: expectedPrevHash,
     };
   }

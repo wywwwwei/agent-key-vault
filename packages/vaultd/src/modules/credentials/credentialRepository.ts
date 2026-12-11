@@ -5,15 +5,17 @@ import {
   type KeyValueStore,
 } from "../../infrastructure/storage";
 import type { CredentialBindingV2, SealedSecretRecord, VaultEnvelopeV2 } from "../../infrastructure/vaultTypes";
+import type { AuthorityTransaction } from "../../kernel/durableAuthorityStore";
 
 /**
  * Credentials state owner: exclusively reads/mutates `secrets` & `credentialBinding`
- * inside `AuthorityDatabase.envelopeStore`, preserving all lifecycle keying metadata.
+ * inside `AuthorityDatabase.envelopeStore` and registers mutations in active `AuthorityTransaction`.
  */
 export class CredentialRepository {
   constructor(
     private readonly store: KeyValueStore = createMemoryStore(),
-    private readonly withTx: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn()
+    private readonly withTx: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn(),
+    private readonly getActiveTx?: () => AuthorityTransaction | undefined
   ) {}
 
   private async readEnvelopeOptional(): Promise<VaultEnvelopeV2 | null> {
@@ -69,6 +71,12 @@ export class CredentialRepository {
         revision: (env.revision ?? 0) + 1,
         secrets: [...env.secrets, record],
       };
+      this.getActiveTx?.()?.mutate("credentials", {
+        namespace: "credentials",
+        op: "put",
+        key: record.id,
+        afterImage: record,
+      });
       await this.store.setItem(VAULT_ENVELOPE_STORAGE_KEY, JSON.stringify(next));
     });
   }
@@ -91,6 +99,12 @@ export class CredentialRepository {
         revision: (env.revision ?? 0) + 1,
         secrets: nextSecrets,
       };
+      this.getActiveTx?.()?.mutate("credentials", {
+        namespace: "credentials",
+        op: "put",
+        key: updated.id,
+        afterImage: updated,
+      });
       await this.store.setItem(VAULT_ENVELOPE_STORAGE_KEY, JSON.stringify(next));
       return updated;
     });
@@ -128,6 +142,12 @@ export class CredentialRepository {
         revision: (env.revision ?? 0) + 1,
         secrets: nextSecrets,
       };
+      this.getActiveTx?.()?.mutate("credentials", {
+        namespace: "credentials",
+        op: "put",
+        key: updated.id,
+        afterImage: updated,
+      });
       await this.store.setItem(VAULT_ENVELOPE_STORAGE_KEY, JSON.stringify(next));
       return updated;
     });
@@ -143,6 +163,11 @@ export class CredentialRepository {
         revision: (env.revision ?? 0) + 1,
         secrets: env.secrets.filter((r) => r.id !== credentialId),
       };
+      this.getActiveTx?.()?.mutate("credentials", {
+        namespace: "credentials",
+        op: "delete",
+        key: credentialId,
+      });
       await this.store.setItem(VAULT_ENVELOPE_STORAGE_KEY, JSON.stringify(next));
       return target;
     });

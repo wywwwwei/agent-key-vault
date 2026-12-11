@@ -42,6 +42,32 @@ export class CredentialsModule {
     this.service.setDefaultProfileIdResolver(resolver);
   }
 
+  setTargetProfileReadinessVerifier(
+    verifier: NonNullable<CredentialServiceDeps["verifyTargetProfileReady"]>
+  ): void {
+    this.service.setTargetProfileReadinessVerifier(verifier);
+  }
+
+  setPrepareRemoteStorageForCreate(
+    preparer: NonNullable<CredentialServiceDeps["prepareRemoteStorageForCreate"]>
+  ): void {
+    this.service.setPrepareRemoteStorageForCreate(preparer);
+  }
+
+  unsealForVerifiedProvisioning(credentialId: string, dekKey: CryptoKey): Promise<string> {
+    return this.service.unsealForVerifiedProvisioning(credentialId, dekKey);
+  }
+
+  provisionToRemoteIfConfigured(params: {
+    credentialId: string;
+    profileId: string;
+    secretName: string;
+    secretValue: string;
+    allowedHosts: string[];
+  }): Promise<{ synced: boolean; materialRef?: string }> {
+    return this.service.provisionToRemoteIfConfigured(params);
+  }
+
   listRedacted(): Promise<RedactedSecretView[]> {
     return this.service.listSecrets();
   }

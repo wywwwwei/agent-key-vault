@@ -11,7 +11,7 @@ import type {
   PinnedFetch,
 } from "../infrastructure";
 import type { AuthorityKernel } from "../kernel/authorityKernel";
-import type { AuditModule } from "../modules/audit";
+import type { AuditModule, AuditOutboxConsumer } from "../modules/audit";
 import type { CredentialsModule } from "../modules/credentials";
 import type { ExecutionModule } from "../modules/execution";
 import type { IdentityModule } from "../modules/identity";
@@ -60,6 +60,7 @@ export interface AuthorityRuntime {
   readonly policy: PolicyRepository;
   readonly execution: ExecutionModule;
   readonly audit: AuditModule;
+  readonly auditOutboxConsumer?: AuditOutboxConsumer;
   readonly profiles: ProfilesModule;
   readonly migration: MigrationModule;
   readonly coreTransport: InProcessCoreTransport;
@@ -129,6 +130,7 @@ export function createAuthorityRuntime(options: AuthorityRuntimeOptions = {}): A
     policy: modules.policy,
     execution: modules.execution,
     audit: modules.audit,
+    auditOutboxConsumer: modules.auditOutboxConsumer,
     profiles,
     migration: modules.migration,
     coreTransport,

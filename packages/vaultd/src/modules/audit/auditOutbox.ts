@@ -9,48 +9,78 @@ import type { AppendAuditParams, AuditLedger } from "./auditLedger";
  */
 export class AuditOutboxConsumer {
   private readonly processedEventIds = new Set<string>();
+  private readonly retryState = new Map<string, { attempts: number; nextRetryAtMs: number; lastError: string }>();
+  private draining = false;
 
   constructor(
     private readonly ledger: AuditLedger,
     private readonly durableStore: DurableAuthorityStore
   ) {}
 
-  async flushPending(): Promise<{ deliveredCount: number; failedCount: number }> {
-    const snap = await this.durableStore.readSnapshot();
-    const pending = snap.outbox.filter((evt) => !evt.dispatchedAtMs);
-    if (pending.length === 0) {
-      return { deliveredCount: 0, failedCount: 0 };
+  async flushPending(options: { ignoreBackoff?: boolean } = {}): Promise<{
+    deliveredCount: number;
+    failedCount: number;
+    skippedBackoffCount: number;
+  }> {
+    if (this.draining) {
+      return { deliveredCount: 0, failedCount: 0, skippedBackoffCount: 0 };
     }
-
-    const existingEntries = await this.ledger.getEntries();
-    for (const entry of existingEntries) {
-      if (entry.callerMetadata?.startsWith("outbox:")) {
-        this.processedEventIds.add(entry.callerMetadata.slice("outbox:".length));
+    this.draining = true;
+    try {
+      const snap = await this.durableStore.readSnapshot();
+      const pending = snap.outbox.filter((evt) => !evt.dispatchedAtMs);
+      if (pending.length === 0) {
+        return { deliveredCount: 0, failedCount: 0, skippedBackoffCount: 0 };
       }
-    }
 
-    const deliveredIds: string[] = [];
-    let failedCount = 0;
-
-    for (const evt of pending) {
-      if (this.processedEventIds.has(evt.eventId)) {
-        deliveredIds.push(evt.eventId);
-        continue;
+      const existingEntries = await this.ledger.getEntries();
+      for (const entry of existingEntries) {
+        if (entry.callerMetadata?.startsWith("outbox:")) {
+          this.processedEventIds.add(entry.callerMetadata.slice("outbox:".length));
+        }
       }
-      try {
-        await this.deliverOne(evt);
-        this.processedEventIds.add(evt.eventId);
-        deliveredIds.push(evt.eventId);
-      } catch {
-        failedCount += 1;
+
+      const deliveredIds: string[] = [];
+      let failedCount = 0;
+      let skippedBackoffCount = 0;
+      const nowMs = Date.now();
+
+      for (const evt of pending) {
+        if (this.processedEventIds.has(evt.eventId)) {
+          deliveredIds.push(evt.eventId);
+          this.retryState.delete(evt.eventId);
+          continue;
+        }
+        const retry = this.retryState.get(evt.eventId);
+        if (!options.ignoreBackoff && retry && nowMs < retry.nextRetryAtMs) {
+          skippedBackoffCount += 1;
+          continue;
+        }
+        try {
+          await this.deliverOne(evt);
+          this.processedEventIds.add(evt.eventId);
+          this.retryState.delete(evt.eventId);
+          deliveredIds.push(evt.eventId);
+        } catch (err) {
+          failedCount += 1;
+          const attempts = (retry?.attempts ?? 0) + 1;
+          const backoffMs = Math.min(30_000, 250 * 2 ** Math.min(attempts - 1, 7));
+          this.retryState.set(evt.eventId, {
+            attempts,
+            nextRetryAtMs: Date.now() + backoffMs,
+            lastError: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-    }
 
-    if (deliveredIds.length > 0) {
-      await this.durableStore.markOutboxDispatched(deliveredIds);
-    }
+      if (deliveredIds.length > 0) {
+        await this.durableStore.markOutboxDispatched(deliveredIds);
+      }
 
-    return { deliveredCount: deliveredIds.length, failedCount };
+      return { deliveredCount: deliveredIds.length, failedCount, skippedBackoffCount };
+    } finally {
+      this.draining = false;
+    }
   }
 
   private async deliverOne(evt: AuditOutboxEvent): Promise<AuditEntry> {

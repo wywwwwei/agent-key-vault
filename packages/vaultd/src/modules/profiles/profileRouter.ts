@@ -20,12 +20,16 @@ export class ProfileRouter {
     this.registry.register(provider);
   }
 
+  async load(): Promise<void> {
+    await this.registry.load();
+  }
+
   getDefaultProfileId(): string {
     return this.registry.getDefaultProfileId();
   }
 
-  setDefaultProfileId(profileId: string): void {
-    this.registry.setDefaultProfileId(profileId);
+  setDefaultProfileId(profileId: string) {
+    return this.registry.setDefaultProfileId(profileId);
   }
 
   listProfiles(): ProfileProvider[] {

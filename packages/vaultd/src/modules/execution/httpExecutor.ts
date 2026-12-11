@@ -11,8 +11,10 @@ import type { ExecutionOutcome, RemoteEnvelopeV1, RetryDisposition } from "@agen
 import {
   buildRemoteEnvelopeAadBytes,
   computeRemoteEnvelopeAadDigest,
+  importAesKeyFromRawBytes,
   unsealWithAesGcm,
   verifyHexDigestSignature,
+  zeroizeBytes,
 } from "../../infrastructure/cryptoPrimitives";
 import { VaultCorruptedError } from "../../infrastructure/errors";
 import {
@@ -608,6 +610,107 @@ export async function executeHttpProxy(
     currentPinnedAddress = dnsCheck.pinnedAddress;
   }
 
+  // F09: Resolve, verify, and unseal credential material BEFORE writing REQUEST_STARTED
+  // so any missing/tampered/corrupted material produces a single failed-before-send (sent=false) terminal.
+  let plaintextSecret: string;
+  try {
+    const storageRef = record.credentialBinding?.storageRef;
+    if (storageRef?.providerId === "remote-storage" && ctx.resolveRemoteEnvelope) {
+      const resolved = await ctx.resolveRemoteEnvelope(storageRef);
+      if (!resolved) {
+        throw new VaultCorruptedError(
+          `Remote envelope missing for credential "${record.id}" (objectId=${storageRef.objectId}); refusing local fallback.`
+        );
+      }
+      const { envelope, verifyPublicKeyJwk } = resolved;
+      if (
+        envelope.formatVersion !== 1 ||
+        envelope.algorithm !== "AES-256-GCM" ||
+        envelope.storeId !== storageRef.storeId ||
+        envelope.objectId !== storageRef.objectId ||
+        envelope.version !== storageRef.version ||
+        envelope.etag !== storageRef.etag
+      ) {
+        throw new VaultCorruptedError(
+          `Remote envelope metadata mismatch for "${record.id}" (version/storeId/objectId/etag); failing closed.`
+        );
+      }
+      const expectedAadDigest = await computeRemoteEnvelopeAadDigest({
+        credentialId: record.id,
+        version: envelope.version,
+        storeId: envelope.storeId,
+        objectId: envelope.objectId,
+      });
+      if (envelope.aadDigest !== expectedAadDigest) {
+        throw new VaultCorruptedError(
+          `Remote envelope AAD digest mismatch for "${record.id}"; possible cross-credential or store swap.`
+        );
+      }
+      if (verifyPublicKeyJwk) {
+        const sigOk = await verifyHexDigestSignature(
+          verifyPublicKeyJwk,
+          envelope.aadDigest,
+          envelope.manifestSignature
+        );
+        if (!sigOk) {
+          throw new VaultCorruptedError(
+            `Remote envelope manifest signature verification failed for "${record.id}".`
+          );
+        }
+      }
+      const aadBytes = buildRemoteEnvelopeAadBytes({
+        credentialId: record.id,
+        version: envelope.version,
+        storeId: envelope.storeId,
+        objectId: envelope.objectId,
+      });
+      if (envelope.wrappedDek && envelope.wrappedDek.nonceB64 !== "bound") {
+        let credDekBytes: Uint8Array | null = null;
+        try {
+          const credDekB64 = await unsealWithAesGcm(
+            dekKey,
+            envelope.wrappedDek.ciphertextB64,
+            envelope.wrappedDek.nonceB64
+          );
+          credDekBytes = new Uint8Array(Buffer.from(credDekB64, "base64"));
+          const credDekKey = await importAesKeyFromRawBytes(credDekBytes);
+          plaintextSecret = await unsealWithAesGcm(
+            credDekKey,
+            envelope.ciphertextB64,
+            envelope.nonceB64,
+            aadBytes
+          );
+        } finally {
+          zeroizeBytes(credDekBytes);
+        }
+      } else {
+        plaintextSecret = await unsealWithAesGcm(
+          dekKey,
+          envelope.ciphertextB64,
+          envelope.nonceB64,
+          aadBytes
+        );
+      }
+    } else {
+      plaintextSecret = await unsealWithAesGcm(dekKey, record.ciphertextB64, record.nonceB64);
+    }
+  } catch (err) {
+    return recordDenied(
+      502,
+      {
+        allowed: false,
+        ruleMatched: "MATERIAL_UNAVAILABLE",
+        reason: err instanceof Error ? err.message : String(err),
+        method: evaluation.method,
+        host: evaluation.host,
+        path: evaluation.path,
+      },
+      req.url,
+      intentEntry.seq,
+      false
+    );
+  }
+
   await ledger.append({
     executionMode,
     requestedProvider: executionMode,
@@ -629,79 +732,6 @@ export async function executeHttpProxy(
       headers: plannerHeaders,
     },
   });
-
-  let plaintextSecret: string;
-  const storageRef = record.credentialBinding?.storageRef;
-  if (storageRef?.providerId === "remote-storage" && ctx.resolveRemoteEnvelope) {
-    const resolved = await ctx.resolveRemoteEnvelope(storageRef);
-    if (!resolved) {
-      throw new VaultCorruptedError(
-        `Remote envelope missing for credential "${record.id}" (objectId=${storageRef.objectId}); refusing local fallback.`
-      );
-    }
-    const { envelope, verifyPublicKeyJwk } = resolved;
-    if (
-      envelope.formatVersion !== 1 ||
-      envelope.algorithm !== "AES-256-GCM" ||
-      envelope.storeId !== storageRef.storeId ||
-      envelope.objectId !== storageRef.objectId ||
-      envelope.version !== storageRef.version ||
-      envelope.etag !== storageRef.etag
-    ) {
-      throw new VaultCorruptedError(
-        `Remote envelope metadata mismatch for "${record.id}" (version/storeId/objectId/etag); failing closed.`
-      );
-    }
-    const expectedAadDigest = await computeRemoteEnvelopeAadDigest({
-      credentialId: record.id,
-      version: envelope.version,
-      storeId: envelope.storeId,
-      objectId: envelope.objectId,
-    });
-    if (envelope.aadDigest !== expectedAadDigest) {
-      throw new VaultCorruptedError(
-        `Remote envelope AAD digest mismatch for "${record.id}"; possible cross-credential or store swap.`
-      );
-    }
-    if (verifyPublicKeyJwk) {
-      const sigOk = await verifyHexDigestSignature(
-        verifyPublicKeyJwk,
-        envelope.aadDigest,
-        envelope.manifestSignature
-      );
-      if (!sigOk) {
-        throw new VaultCorruptedError(
-          `Remote envelope manifest signature verification failed for "${record.id}".`
-        );
-      }
-    }
-    try {
-      const aadBytes = buildRemoteEnvelopeAadBytes({
-        credentialId: record.id,
-        version: envelope.version,
-        storeId: envelope.storeId,
-        objectId: envelope.objectId,
-      });
-      plaintextSecret = await unsealWithAesGcm(
-        dekKey,
-        envelope.ciphertextB64,
-        envelope.nonceB64,
-        aadBytes
-      );
-    } catch {
-      throw new VaultCorruptedError(
-        `Failed to decrypt remote envelope for credential "${record.name}": AAD, ciphertext, or nonce mismatch.`
-      );
-    }
-  } else {
-    try {
-      plaintextSecret = await unsealWithAesGcm(dekKey, record.ciphertextB64, record.nonceB64);
-    } catch {
-      throw new VaultCorruptedError(
-        `Failed to decrypt credential "${record.name}": ciphertext or nonce is corrupted.`
-      );
-    }
-  }
 
   const injectedHeaders: Record<string, string> = {};
   for (const [k, v] of Object.entries(plannerHeaders)) {

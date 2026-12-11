@@ -1,5 +1,6 @@
 import { createMemoryStore, type KeyValueStore } from "../../infrastructure/storage";
 import { VaultCorruptedError } from "../../infrastructure/errors";
+import type { AuthorityTransaction } from "../../kernel/durableAuthorityStore";
 
 export const MIGRATIONS_STORAGE_KEY = "agent_key_vault_migrations_v1";
 
@@ -41,7 +42,10 @@ export interface MigrationPlanRecord {
 export class MigrationRepository {
   private writeQueue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly store: KeyValueStore = createMemoryStore()) {}
+  constructor(
+    private readonly store: KeyValueStore = createMemoryStore(),
+    private readonly getActiveTx?: () => AuthorityTransaction | undefined
+  ) {}
 
   async listPlans(): Promise<MigrationPlanRecord[]> {
     const raw = await this.store.getItem(MIGRATIONS_STORAGE_KEY);
@@ -77,6 +81,12 @@ export class MigrationRepository {
     } else {
       next.push(plan);
     }
+    this.getActiveTx?.()?.mutate("migration", {
+      namespace: "migration_plans",
+      op: "put",
+      key: plan.migrationId,
+      afterImage: plan,
+    });
     await this.savePlans(next);
   }
 }

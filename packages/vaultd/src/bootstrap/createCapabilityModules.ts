@@ -8,12 +8,13 @@ import {
   type PinnedFetch,
 } from "../infrastructure";
 import type { AuthorityKernel } from "../kernel/authorityKernel";
-import { AuditModule } from "../modules/audit";
+import { AuditModule, AuditOutboxConsumer } from "../modules/audit";
 import { CredentialRepository, CredentialsModule } from "../modules/credentials";
 import { ExecutionModule, type ExecutionPolicyPort } from "../modules/execution";
 import { IdentityModule } from "../modules/identity";
 import { LifecycleModule, type VaultLifecycleOptions } from "../modules/lifecycle";
-import { MigrationModule } from "../modules/migration";
+import { MigrationModule, MigrationRepository } from "../modules/migration";
+import { ProfileRepository } from "../modules/profiles";
 import {
   defaultPolicyForService,
   evaluatePolicy,
@@ -26,11 +27,13 @@ export interface CapabilityModulesBundle {
   identity: IdentityModule;
   lifecycle: LifecycleModule;
   audit: AuditModule;
+  auditOutboxConsumer?: AuditOutboxConsumer;
   policy: PolicyRepository;
   executionPolicyPort: ExecutionPolicyPort;
   credentials: CredentialsModule;
   execution: ExecutionModule;
   migration: MigrationModule;
+  profileRepository: ProfileRepository;
   t3Manager: T3ConnectionManager;
 }
 
@@ -123,8 +126,10 @@ export function createCapabilityModules(params: {
 
   const t3Manager = new T3ConnectionManager();
   const credentials = new CredentialsModule({
-    repository: new CredentialRepository(database.envelopeStore, (fn) =>
-      database.withTransaction(fn)
+    repository: new CredentialRepository(
+      database.envelopeStore,
+      (fn) => database.withTransaction(fn),
+      () => kernel.getActiveTransaction()
     ),
     requireUnlockedDek: () => lifecycle.requireUnlockedDek(),
     policyPort: {
@@ -151,20 +156,32 @@ export function createCapabilityModules(params: {
   });
 
   const execution = new ExecutionModule(kernel);
-  const migration = new MigrationModule(database.migrationStore, kernel);
+  const migration = new MigrationModule(
+    new MigrationRepository(database.migrationStore, () => kernel.getActiveTransaction()),
+    kernel
+  );
   if (params.remoteStore) {
     migration.registerRemoteStore("remote-storage", params.remoteStore);
   }
+  const profileRepository = new ProfileRepository(
+    database.envelopeStore,
+    () => kernel.getActiveTransaction()
+  );
+  const auditOutboxConsumer = kernel.durableStore
+    ? new AuditOutboxConsumer(audit.underlyingLedger, kernel.durableStore)
+    : undefined;
 
   return {
     identity,
     lifecycle,
     audit,
+    auditOutboxConsumer,
     policy,
     executionPolicyPort,
     credentials,
     execution,
     migration,
+    profileRepository,
     t3Manager,
   };
 }

@@ -96,6 +96,8 @@ export class FileSnapshotStore {
       formatVersion: 1,
       snapshotRevision: snap.snapshotRevision,
       lastWalSequence: typeof snap.lastWalSequence === "number" ? snap.lastWalSequence : 0,
+      walBaseSequence: typeof snap.walBaseSequence === "number" ? snap.walBaseSequence : 0,
+      walBaseHash: typeof snap.walBaseHash === "string" ? snap.walBaseHash : undefined,
       revisions: snap.revisions ?? {},
       namespaces: snap.namespaces ?? {},
       outbox: Array.isArray(snap.outbox) ? snap.outbox : [],

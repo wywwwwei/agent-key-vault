@@ -8,7 +8,7 @@ import type {
   RedactedSecretView,
   ServiceKind,
 } from "@agent-key-vault/client-vaultd-api";
-import { sealWithAesGcm } from "../../infrastructure/cryptoPrimitives";
+import { sealWithAesGcm, unsealWithAesGcm } from "../../infrastructure/cryptoPrimitives";
 import type { CredentialBindingV3, SealedSecretRecord } from "../../infrastructure/vaultTypes";
 import { CredentialRepository } from "./credentialRepository";
 
@@ -47,6 +47,11 @@ export interface CredentialServiceDeps {
     secretValue: string;
     allowedHosts: string[];
   }) => Promise<{ synced: boolean; materialRef?: string }>;
+  verifyTargetProfileReady?: (profileId: string) => Promise<{ attested?: boolean; ready: boolean }>;
+  prepareRemoteStorageForCreate?: (params: {
+    record: SealedSecretRecord;
+    targetProfileId: string;
+  }) => Promise<CredentialStorageRef>;
 }
 
 function toRedactedView(record: SealedSecretRecord): RedactedSecretView {
@@ -117,6 +122,36 @@ export class CredentialService {
     this.defaultProfileIdResolver = resolver;
   }
 
+  setTargetProfileReadinessVerifier(
+    verifier: NonNullable<CredentialServiceDeps["verifyTargetProfileReady"]>
+  ): void {
+    this.deps.verifyTargetProfileReady = verifier;
+  }
+
+  setPrepareRemoteStorageForCreate(
+    preparer: NonNullable<CredentialServiceDeps["prepareRemoteStorageForCreate"]>
+  ): void {
+    this.deps.prepareRemoteStorageForCreate = preparer;
+  }
+
+  async unsealForVerifiedProvisioning(credentialId: string, dekKey: CryptoKey): Promise<string> {
+    const rec = await this.deps.repository.findRequiredById(credentialId);
+    return unsealWithAesGcm(dekKey, rec.ciphertextB64, rec.nonceB64);
+  }
+
+  async provisionToRemoteIfConfigured(params: {
+    credentialId: string;
+    profileId: string;
+    secretName: string;
+    secretValue: string;
+    allowedHosts: string[];
+  }): Promise<{ synced: boolean; materialRef?: string }> {
+    if (!this.deps.syncRemoteMaterial) {
+      return { synced: false };
+    }
+    return this.deps.syncRemoteMaterial(params);
+  }
+
   async listSecrets(): Promise<RedactedSecretView[]> {
     const records = await this.deps.repository.listRecords();
     return records.map(toRedactedView);
@@ -155,14 +190,24 @@ export class CredentialService {
     const targetProfileId =
       input.profileId?.trim() || this.defaultProfileIdResolver?.() || "local-vault";
 
+    if (this.deps.verifyTargetProfileReady) {
+      await this.deps.verifyTargetProfileReady(targetProfileId);
+    }
+
     let syncedToT3n = false;
     let materialRef: string | undefined;
+    let storageRef: CredentialStorageRef | undefined;
+
     if (
-      (targetProfileId === "t3-cloud" ||
-        executionMode === "t3-hardware-tee" ||
-        executionMode === "t3-remote-unattested") &&
-      this.deps.syncRemoteMaterial
+      targetProfileId === "t3-cloud" ||
+      executionMode === "t3-hardware-tee" ||
+      executionMode === "t3-remote-unattested"
     ) {
+      if (!this.deps.syncRemoteMaterial) {
+        throw new Error(
+          `T3_PROVISIONING_UNAVAILABLE: cannot create credential on "${targetProfileId}" without T3 provisioning.`
+        );
+      }
       const syncRes = await this.deps.syncRemoteMaterial({
         credentialId: id,
         profileId: targetProfileId,
@@ -170,6 +215,11 @@ export class CredentialService {
         secretValue: secretTrimmed,
         allowedHosts: policy.allowedHosts,
       });
+      if (!syncRes.synced || !syncRes.materialRef) {
+        throw new Error(
+          `T3_PROVISIONING_FAILED: T3 provider did not return a verified material handle for "${targetProfileId}".`
+        );
+      }
       syncedToT3n = syncRes.synced;
       materialRef = syncRes.materialRef;
     }
@@ -197,6 +247,26 @@ export class CredentialService {
       }),
       syncedToT3n,
     };
+
+    if (targetProfileId === "remote-storage") {
+      if (!this.deps.prepareRemoteStorageForCreate) {
+        throw new Error(
+          `REMOTE_STORE_UNCONFIGURED: cannot create credential on "remote-storage" without a configured VaultStorePort.`
+        );
+      }
+      storageRef = await this.deps.prepareRemoteStorageForCreate({
+        record,
+        targetProfileId,
+      });
+      record.credentialBinding = buildCredentialBindingV3({
+        credentialId: id,
+        profileId: targetProfileId,
+        bindingRevision: 1,
+        nowMs,
+        storageRef,
+        materialHandle: storageRef.etag,
+      });
+    }
 
     await this.deps.repository.appendRecord(record);
 

@@ -63,6 +63,29 @@ export async function migrateCredentialWorkflow(
             signingPrivateKey: signer.privateKey,
           });
         },
+        provisionT3Credential: async ({ record, targetProfileId }) => {
+          const health = await deps.profiles.verifyProfileReady(targetProfileId);
+          if (!health.attested) {
+            throw new Error(
+              `T3_ATTESTATION_REQUIRED: cannot migrate "${record.id}" to unattested T3 provider.`
+            );
+          }
+          const dekKey = deps.lifecycle.requireUnlockedDek();
+          const plain = await deps.credentials.unsealForVerifiedProvisioning(record.id, dekKey);
+          const syncRes = await deps.credentials.provisionToRemoteIfConfigured({
+            credentialId: record.id,
+            profileId: targetProfileId,
+            secretName: record.placeholder.replace(/[{}]/g, ""),
+            secretValue: plain,
+            allowedHosts: record.policy.allowedHosts,
+          });
+          if (!syncRes.synced || !syncRes.materialRef) {
+            throw new Error(
+              `T3_PROVISIONING_FAILED: T3 provider did not return a verified material handle.`
+            );
+          }
+          return { materialHandle: syncRes.materialRef, attested: true };
+        },
         commitBinding: (bindingParams) => deps.credentials.updateBindingFenced(bindingParams),
         auditPort: deps.audit,
       });
