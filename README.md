@@ -11,7 +11,7 @@ English | [简体中文](./docs/README.zh-CN.md) | [Security Model](./docs/SECUR
 AI Agents need to call third-party APIs and internal services—but placing raw API keys, OAuth tokens, or PATs into an Agent's prompt, `.env`, or external platform exposes them to prompt injection, unintended `DELETE` calls, and secret exfiltration to untrusted hosts.
 
 **Agent Key Vault** separates AI planning from secret injection and policy enforcement:
-1. **Thin Web Control Plane (Credentials + Audit Log)**: Manage keys, configure allowed domains (`Egress Allowlist`) and path prefixes, toggle `Read-Only (GET Only)` / `Hard-Block DELETE`, dry-run validate policy rules (`validated-not-sent`, without unsealing secrets or sending traffic), confirm credential erasure by name, manage per-credential Profiles/migrations, and inspect paginated audit logs.
+1. **Thin Web Control Plane (Credentials + Audit Log, `EN / 中文`)**: Manage keys, configure allowed domains (`Egress Allowlist`) and path prefixes, toggle `Read-Only (GET Only)` / `Hard-Block DELETE`, dry-run validate policy rules (`validated-not-sent`, without unsealing secrets or sending traffic), confirm credential erasure by name, manage per-credential Profiles/migrations, and inspect paginated audit logs.
 2. **No Plaintext in AI Context or MCP Tool Responses**:
    - Secrets are sealed locally using **DEK/KEK envelope encryption** (`local-vault`): each secret is encrypted with a random 256-bit **DEK** (`AES-256-GCM`, unique 12-byte nonce), and the DEK is wrapped (`wrappedDek`) by a **KEK** stored in **macOS Keychain** (default on macOS) or derived from a Master Password (`>= 12` chars) via **Argon2id** (default) / **scrypt** (`vault.json` never stores plaintext passwords, KEKs, or raw DEKs).
    - AI Agents and MCP `vault_list_capabilities` receive **only** `{{vault.*}}` placeholders, `last4` character tails, and policy summaries—never raw secrets.
@@ -97,7 +97,7 @@ Then pick the scenario you need:
 | **1. Authoritative Daemon + Web Control Plane + MCP** *(Most Common)* | `npm run build && npm run daemon`<br/>`npm run build:mcp` | Starts `vaultd` (`http://127.0.0.1:8787`) serving the Thin Web Control Plane and authoritative vault runtime, plus builds `dist/mcp/server.mjs` for your IDE MCP config. |
 | **2. Isolated Proxy Daemon (Docker / LAN / Aliyun)** | `npm run daemon`<br/>*(or `docker build` + `docker run`)* | Starts the process-isolated HTTP/HTTPS proxy daemon (`dist/daemon/server.mjs` on port `8787`) with separate Admin/Agent tokens. |
 | **3. CLI Key Management (`lock`/`unlock`/`passwd`/`rotate-dek`/`migrate`)** | `npm run build:cli`<br/>`node dist/cli/vault.mjs status` | Manages vault lock state, diagnostics (`doctor`), master password, DEK rotation, and profile migrations via `vaultd` (fails closed if `vaultd` is unreachable). |
-| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, boundary & bidirectional capability coverage checks (`check:arch`), 77 Vitest tests across 26 files, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
+| **4. Run Tests, Security Scans & All Builds** | `npm run security:check`<br/>`npm run build:all` | Runs TypeScript check, boundary & bidirectional capability coverage checks (`check:arch`), 83 Vitest tests across 27 files, secret/SAST scans, and builds Web UI, MCP, CLI, and Daemon. |
 
 ---
 
@@ -157,7 +157,7 @@ node dist/cli/vault.mjs migrate <id> <profileId>  # Fenced Saga migration across
 ```
 
 ### 4. Connecting to Remote `vaultd` Instances
-Click the top-right **Profiles & Providers** pill (`Default: local-vault`) → **Authority Host** tab to connect the Control Plane UI to a remote TLS-protected `vaultd` (`https://your-host:8787`) with an Admin Bearer Token (held strictly in JS memory for the active tab).
+Click the top-right **Profiles & Providers** pill (e.g. `local-vault`) → **Authority Host** tab to connect the Control Plane UI to a remote TLS-protected `vaultd` (`https://your-host:8787`) with an Admin Bearer Token (held strictly in JS memory for the active tab).
 
 ---
 
@@ -194,6 +194,7 @@ npm run build:all
 │   ├── checkArchitectureBoundaries.mjs # 5-module, gateway/kernel/runtime & intra-vaultd boundary gate
 │   ├── checkCapabilityCoverage.mjs     # Capability coverage verification for architecture/capabilities.yaml
 │   ├── checkStateOwnership.mjs         # Exclusive store & module ownership gate (check:arch)
+│   ├── checkUiMessages.mjs             # Bilingual JSON i18n key parity & placeholder verification
 │   └── securityCheck.mjs               # Zero-dependency Secret Scan & SAST static checks
 ├── packages/
 │   ├── clients/                        # Runtime Module 1: Thin clients (strictly contract-only API imports)
@@ -205,7 +206,7 @@ npm run build:all
 │   ├── vaultd/src/                     # Runtime Module 2: Single authoritative control daemon
 │   │   ├── bootstrap/                  # Composition Root (createAuthorityStore/Kernel/Modules/Registry/Workflows/Dispatcher, authorityRuntime, daemonMain)
 │   │   ├── kernel/                     # AuthorityKernel, DurableAuthorityStore, UnitOfWork, IdempotencyStore, CapabilityPermitIssuer
-│   │   ├── workflows/                  # executeCredentialWorkflow, migrateCredentialWorkflow, lockAuthorityWorkflow
+│   │   ├── workflows/                  # executeCredentialWorkflow, migrateCredentialWorkflow, lockAuthorityWorkflow, backupAuthorityWorkflow, restoreAuthorityWorkflow
 │   │   ├── gateway/                    # Isolated HTTP/Static Gateway & CoreAuthorityPort (in-proc / 0600 UDS)
 │   │   ├── runtime/                    # Scoped Provider Host isolation & supervision (providerHostSupervisor, providerHostClient, providerHostMain)
 │   │   ├── modules/                    # 8 vertical capability owners (identity/lifecycle/credentials/policy/execution/audit/profiles/migration)
@@ -216,5 +217,5 @@ npm run build:all
 │       ├── remote-storage/             # RemoteCiphertextStoreProvider (encrypted CAS envelope store only; no KEK/DEK)
 │       ├── t3/                         # T3ProfileProvider, t3nAdapter & TEE contract (contracts/vault-proxy)
 │       └── template/                   # Third-party Profile SPI scaffold
-└── tests/                              # Vitest test suite (77 tests across 26 files)
+└── tests/                              # Vitest test suite (83 tests across 27 files)
 ```
