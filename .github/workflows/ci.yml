@@ -28,6 +28,9 @@ jobs:
       - name: 5-Module Architecture Boundary Check
         run: npm run check:arch
 
+      - name: UI i18n Coverage & Dictionary Check
+        run: npm run check:i18n
+
       - name: Unit & Security Regression Tests
         run: npm test
 

@@ -26,7 +26,8 @@
     "scan:secrets": "node scripts/securityCheck.mjs --secrets",
     "scan:sast": "node scripts/securityCheck.mjs --sast",
     "check:arch": "node scripts/checkArchitectureBoundaries.mjs && node scripts/checkStateOwnership.mjs && node scripts/checkCapabilityCoverage.mjs",
-    "security:check": "npm run typecheck && npm run check:arch && npm test && npm run scan:secrets && npm run scan:sast",
+    "check:i18n": "node scripts/checkUiMessages.mjs",
+    "security:check": "npm run typecheck && npm run check:arch && npm run check:i18n && npm test && npm run scan:secrets && npm run scan:sast",
     "typecheck": "node ./node_modules/typescript/lib/tsc.js --noEmit"
   },
   "dependencies": {
