@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  assertValidAddSecretInput,
+  assertValidExecuteProxyRequest,
+  ClientApiError,
+} from "@agent-key-vault/client-vaultd-api";
 import { enforceHttpSecurityBoundary, sendJson } from "./authMiddleware";
 import type { CoreAuthorityPort, CoreCommandRequest } from "./coreTransport";
 import { tryServeWebUi } from "./staticUiHandler";
@@ -207,7 +212,18 @@ export function createGatewayHandler(options: GatewayOptions) {
 
       if (method === "POST" && path === "/v1/secrets") {
         if (!requireAdmin()) return;
-        await dispatchAction("addSecret", await readJsonBody(req), 201);
+        const rawBody = await readJsonBody(req);
+        try {
+          assertValidAddSecretInput(rawBody);
+        } catch (err) {
+          sendJson(res, 400, {
+            ...meta,
+            error: err instanceof Error ? err.message : "Invalid AddSecretInput",
+            code: err instanceof ClientApiError ? err.code : "CONTRACT_VALIDATION_ERROR",
+          });
+          return;
+        }
+        await dispatchAction("addSecret", rawBody, 201);
         return;
       }
 
@@ -228,6 +244,16 @@ export function createGatewayHandler(options: GatewayOptions) {
 
       if (method === "POST" && path === "/v1/proxy/execute") {
         const body = await readJsonBody(req);
+        try {
+          assertValidExecuteProxyRequest(body);
+        } catch (err) {
+          sendJson(res, 400, {
+            ...meta,
+            error: err instanceof Error ? err.message : "Invalid ExecuteProxyRequest",
+            code: err instanceof ClientApiError ? err.code : "CONTRACT_VALIDATION_ERROR",
+          });
+          return;
+        }
         const rawDelegation =
           body.delegation && typeof body.delegation === "object"
             ? (body.delegation as {

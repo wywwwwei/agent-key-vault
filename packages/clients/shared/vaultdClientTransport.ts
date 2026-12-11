@@ -1,5 +1,7 @@
 import {
   assertSecureRemoteProxyUrl,
+  assertValidExecuteProxyResponse,
+  assertValidLockStatus,
   ClientVaultError,
   isLoopbackHostname,
   type AddSecretInput,
@@ -217,30 +219,36 @@ export class VaultdClientTransport implements VaultdClientPort {
     });
   }
 
-  getLockStatus(signal?: AbortSignal): Promise<VaultLockStatus> {
-    return this.requestJson<VaultLockStatus>("/v1/status", { signal });
+  async getLockStatus(signal?: AbortSignal): Promise<VaultLockStatus> {
+    return assertValidLockStatus(await this.requestJson<VaultLockStatus>("/v1/status", { signal }));
   }
 
-  initializeVault(options?: VaultInitOptions): Promise<VaultLockStatus> {
-    return this.requestJson<VaultLockStatus>("/v1/init", {
-      method: "POST",
-      body: JSON.stringify(options ?? {}),
-    });
+  async initializeVault(options?: VaultInitOptions): Promise<VaultLockStatus> {
+    return assertValidLockStatus(
+      await this.requestJson<VaultLockStatus>("/v1/init", {
+        method: "POST",
+        body: JSON.stringify(options ?? {}),
+      })
+    );
   }
 
-  unlockVault(password?: string): Promise<VaultLockStatus> {
-    return this.requestJson<VaultLockStatus>("/v1/unlock", {
-      method: "POST",
-      body: JSON.stringify({ password }),
-    });
+  async unlockVault(password?: string): Promise<VaultLockStatus> {
+    return assertValidLockStatus(
+      await this.requestJson<VaultLockStatus>("/v1/unlock", {
+        method: "POST",
+        body: JSON.stringify({ password }),
+      })
+    );
   }
 
   lockVault(): void {
     void this.requestJson("/v1/lock", { method: "POST", body: "{}" }).catch(() => {});
   }
 
-  lockVaultConfirmed(): Promise<VaultLockStatus> {
-    return this.requestJson<VaultLockStatus>("/v1/lock", { method: "POST", body: "{}" });
+  async lockVaultConfirmed(): Promise<VaultLockStatus> {
+    return assertValidLockStatus(
+      await this.requestJson<VaultLockStatus>("/v1/lock", { method: "POST", body: "{}" })
+    );
   }
 
   setIdleTimeoutMs(ms: number): void {
@@ -335,8 +343,8 @@ export class VaultdClientTransport implements VaultdClientPort {
     });
   }
 
-  executeProxy(req: Omit<EnclaveHttpRequest, "executionMode">): Promise<EnclaveHttpResponse> {
-    return this.requestJson<EnclaveHttpResponse>("/v1/proxy/execute", {
+  async executeProxy(req: Omit<EnclaveHttpRequest, "executionMode">): Promise<EnclaveHttpResponse> {
+    const res = await this.requestJson<EnclaveHttpResponse>("/v1/proxy/execute", {
       method: "POST",
       body: JSON.stringify({
         credentialId: req.credentialId,
@@ -352,6 +360,8 @@ export class VaultdClientTransport implements VaultdClientPort {
         dryRun: req.dryRun,
       }),
     });
+    assertValidExecuteProxyResponse(res);
+    return res;
   }
 
   async getAuditEntries(): Promise<AuditEntry[]> {
